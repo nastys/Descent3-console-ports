@@ -91,6 +91,9 @@
 #include "psrand.h"
 #include "render.h"
 #include "vecmat.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
 static float face_depth[MAX_POLYGON_VECS];
 static uint8_t triangulated_faces[MAX_FACES_PER_ROOM];
@@ -793,6 +796,57 @@ void RenderSubmodelFacesUnsorted(poly_model *pm, bsp_info *sm) {
   if (sm->flags & SOF_CUSTOM)
     rend_SetZBias(-.5);
 
+#ifdef __DREAMCAST__
+  // Faces that need nothing special only differ in their texture, so leave out the rest
+  const bool gouraud = Polymodel_light_type == POLYMODEL_LIGHTING_GOURAUD;
+  const lightmap_object_face *lit_faces =
+      Polymodel_light_type == POLYMODEL_LIGHTING_LIGHTMAP ? Polylighting_lightmap_object->lightmap_faces[modelnum] : nullptr;
+  const bool direct = !(sm->flags & SOF_CUSTOM) && !sm->alpha &&
+                      !(Polymodel_use_effect && (Polymodel_effect.type & (PEF_ALPHA | PEF_CUSTOM_COLOR))) &&
+                      DC_StartModelFaces(Robot_points, sm->nverts, gouraud);
+  int direct_texture = -1; // the one that is set
+  bool direct_known = false;
+  auto draw_direct = [&](int facenum, const texture *texp) {
+    const polyface *fp = &sm->faces[facenum];
+    if (direct_texture != fp->texnum) {
+      direct_texture = fp->texnum;
+      // How far a sliding texture has got
+      auto slide = [](float period) {
+        if (period == 0)
+          return 0.0f;
+        const int times = Gametime / period;
+        return (Gametime - times * period) / period;
+      };
+      rend_SetTextureType(TT_LINEAR);
+      rend_SetAlphaValue(texp->alpha * 255);
+      rend_SetAlphaType(texp->flags & TF_SATURATE ? AT_SATURATE_CONSTANT_VERTEX
+                        : texp->flags & TF_ALPHA  ? ATF_CONSTANT + ATF_VERTEX
+                                                  : ATF_TEXTURE + ATF_VERTEX);
+      direct_known = DC_SetModelTexture(GetTextureBitmap(pm->textures[fp->texnum], 0), !gouraud || (texp->flags & TF_LIGHT),
+                                        slide(texp->slide_u), slide(texp->slide_v));
+    }
+    if (!direct_known)
+      return false;
+    int lm_handle = -1;
+    const packed_fraction *u2 = nullptr, *v2 = nullptr;
+    if (lit_faces) {
+      const lightmap_object_face &lit = lit_faces[facenum];
+      lm_handle = LightmapInfo[lit.lmi_handle].lm_handle;
+      u2 = lit.u2;
+      v2 = lit.v2;
+    }
+    const bool bumped = SetBumpLight(sm, fp, texp);
+    const bool drawn =
+        DC_DrawModelFace(fp->vertnums, reinterpret_cast<const packed_uv *>(fp->vertnums), fp->nverts, lm_handle, u2, v2);
+    if (bumped)
+      rend_SetBumpmapReadyState(0, 0);
+    if (drawn)
+      triangulated_faces[facenum] = 0;
+    else
+      direct_texture = -1; // the long way changes the settings
+    return drawn;
+  };
+#endif
   for (i = 0; i < sm->num_faces; i++) {
     vector tempv;
     polyface *fp = &sm->faces[i];
@@ -810,6 +864,10 @@ void RenderSubmodelFacesUnsorted(poly_model *pm, bsp_info *sm) {
         alpha_faces[num_alpha_faces++] = i;
         continue;
       }
+#ifdef __DREAMCAST__
+      if (direct && draw_direct(i, texp))
+        continue;
+#endif
     }
 
     if (StateLimited) {
@@ -830,8 +888,13 @@ void RenderSubmodelFacesUnsorted(poly_model *pm, bsp_info *sm) {
 
   // Now render all alpha faces
   // rend_SetZBufferWriteMask (0);
-  for (i = 0; i < num_alpha_faces; i++)
+  for (i = 0; i < num_alpha_faces; i++) {
+#ifdef __DREAMCAST__
+    if (direct && draw_direct(alpha_faces[i], &GameTextures[pm->textures[sm->faces[alpha_faces[i]].texnum]]))
+      continue;
+#endif
     RenderSubmodelFace(pm, sm, alpha_faces[i]);
+  }
   // rend_SetZBufferWriteMask (1);
 
   if (sm->flags & SOF_CUSTOM)

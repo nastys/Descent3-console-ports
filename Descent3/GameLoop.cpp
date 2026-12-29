@@ -2535,7 +2535,9 @@ void GameRenderWorld(object *viewer, vector *viewer_eye, int viewer_roomnum, mat
 
 #ifdef __DREAMCAST__
   World_point_buffer.Clear();
-  if (DC_Mine_view_distance > 0) {
+  // The cameras of cutscenes can be far from what they show
+  const int mine_view_distance = Cinematic_inuse ? 0 : DC_Mine_view_distance;
+  if (mine_view_distance > 0) {
     // Far away everything vanishes in the haze of the room, or in the dark
     static float faded[2][3];
     auto &[r, g, b] = faded[PlayingAsSecond()];
@@ -2546,7 +2548,7 @@ void GameRenderWorld(object *viewer, vector *viewer_eye, int viewer_roomnum, mat
     }
     const float step = std::min(Frametime * 4, 1.0f);
     r += (to_r - r) * step, g += (to_g - g) * step, b += (to_b - b) * step;
-    DC_SetDistanceFade(DC_Mine_view_distance, r, g, b);
+    DC_SetDistanceFade(mine_view_distance, r, g, b);
     DC_Mine_fade_color = GR_RGB(static_cast<int>(r * 255), static_cast<int>(g * 255), static_cast<int>(b * 255));
   } else {
     DC_SetDistanceFade(0, 0, 0, 0);
@@ -2556,7 +2558,7 @@ void GameRenderWorld(object *viewer, vector *viewer_eye, int viewer_roomnum, mat
   // Start the 3D
   g3_StartFrame(viewer_eye, viewer_orient, zoom);
 #ifdef __DREAMCAST__
-  DC_Mine_view_z = DC_Mine_view_distance * Matrix_scale.z();
+  DC_Mine_view_z = mine_view_distance * Matrix_scale.z();
 #endif
 
   // Reset fog,zbuffer

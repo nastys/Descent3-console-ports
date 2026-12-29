@@ -193,6 +193,7 @@ struct tDetailSettings {
 #ifdef __DREAMCAST__
 extern bool DC_Bump_mapping;
 extern bool DC_Show_frame_rate;
+extern bool DC_Antialiasing; // from the next start of the game
 extern int Stereo_picture, Stereo_depth; // see DC_SetStereo()
 extern int DC_Mine_view_distance; // how far to see inside of mines, or 0 for everything
 #endif

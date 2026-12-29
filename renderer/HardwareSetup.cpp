@@ -25,7 +25,6 @@
 
 uint32_t SH4_Matrix_id = 1;
 uint32_t SH4_Loaded_id = 0;
-bool SH4_Same_scale = false;
 
 void SH4_NewMatrix() {
   static uint32_t last = 1;

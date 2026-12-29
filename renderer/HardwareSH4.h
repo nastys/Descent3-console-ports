@@ -33,8 +33,6 @@
 // Changes with the view or instance, and is what it was before once an instance is done
 extern uint32_t SH4_Matrix_id;
 void SH4_NewMatrix();
-// False if the view matrix is not scaled like the projection matrix, which is the case for views higher than wide
-extern bool SH4_Same_scale;
 
 // 1/x for a positive x. A division takes longer than transforming a point.
 inline float SH4_Reciprocal(float x) {
@@ -57,13 +55,11 @@ inline void SH4_LoadMatrix() {
   if (SH4_Loaded_id == SH4_Matrix_id)
     return;
   SH4_Loaded_id = SH4_Matrix_id;
-  const matrix &m = SH4_Same_scale ? View_matrix : Unscaled_matrix;
-  const float sx = SH4_Same_scale ? 1.0f : gTransformProjection[0][0];
-  const float sy = SH4_Same_scale ? 1.0f : gTransformProjection[1][1];
+  const matrix &m = View_matrix; // which is scaled like the projection matrix, see g3_StartFrame()
   alignas(32) matrix_t t = {
-      {m.rvec.x() * sx, m.uvec.x() * sy, m.fvec.x(), 0},
-      {m.rvec.y() * sx, m.uvec.y() * sy, m.fvec.y(), 0},
-      {m.rvec.z() * sx, m.uvec.z() * sy, m.fvec.z(), 0},
+      {m.rvec.x(), m.uvec.x(), m.fvec.x(), 0},
+      {m.rvec.y(), m.uvec.y(), m.fvec.y(), 0},
+      {m.rvec.z(), m.uvec.z(), m.fvec.z(), 0},
       {0, 0, 0, 1},
   };
   mat_load(&t);

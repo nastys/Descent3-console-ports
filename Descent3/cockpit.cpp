@@ -204,6 +204,10 @@
 #include "room.h"
 #include "hlsoundlib.h"
 #include "sounds.h"
+#ifdef __DREAMCAST__
+#include "gametexture.h"
+#include "pvr_extras.h"
+#endif
 
 #define COCKPIT_ANIM_TIME 2.0f
 #define COCKPIT_DORMANT_FRAME 0.0
@@ -302,6 +306,9 @@ void InitCockpit(int ship_index) {
 void FreeCockpit() {
   int i;
   CloseGauges();
+#ifdef __DREAMCAST__
+  DC_FreeKept();
+#endif
 
   if (Cockpit_info.model_num > -1) {
     FreePolyModel(Cockpit_info.model_num);
@@ -444,6 +451,62 @@ void StartCockpitShake(float mag, vector *vec) {
 //	renders the cockpit.
 extern float GetTerrainDynamicScalar(vector *pos, int seg);
 extern void GetRoomDynamicScalar(vector *pos, room *rp, float *r, float *g, float *b);
+#ifdef __DREAMCAST__
+uint32_t Cockpit_pose = 0;
+
+template <typename T> static void AddToKey(uint32_t &key, T value) {
+  uint32_t word;
+  static_assert(sizeof(value) == sizeof(word));
+  memcpy(&word, &value, sizeof(word));
+  key = (key ^ word) * 16777619u;
+  key ^= key >> 15;
+}
+
+static void UpdateCockpitPose(const vector &eye, const float *normalized_time) {
+  Cockpit_pose = 0;
+  if (Cockpit_info.animating || Cockpit_info.resized || Cockpit_info.buffet_amp != 0.0f)
+    return;
+  uint32_t key = 2166136261u;
+  AddToKey(key, Cockpit_info.model_num);
+  AddToKey(key, eye.x());
+  AddToKey(key, eye.y());
+  AddToKey(key, eye.z());
+  for (int i = 0; i < Cockpit_info.model->n_models; i++)
+    AddToKey(key, normalized_time[i]);
+  Cockpit_pose = key ? key : 1;
+}
+
+// Draws one of the two parts of the cockpit. It moves with the viewer, light included, so it only has to be worked out again when
+// something in it moves. Else only its brightness changes.
+static void DrawCockpitModel(int part, vector *view_pos, matrix *view_tmat, float *normalized_time, vector *light_vec, float r, float g,
+                             float b, uint32_t mask) {
+  const poly_model *pm = Cockpit_info.model;
+  bool can_keep = Cockpit_pose != 0;
+  uint32_t key = Cockpit_pose;
+  for (int i = 0; i < pm->n_models && can_keep; i++) {
+    // The parts that others hang on may get their pose later, with the gauges
+    const bsp_info &sm = pm->submodel[i];
+    AddToKey(key, sm.angs.p() | sm.angs.h() << 16);
+    AddToKey(key, static_cast<int>(sm.angs.b()));
+    AddToKey(key, sm.mod_pos.x());
+    AddToKey(key, sm.mod_pos.y());
+    AddToKey(key, sm.mod_pos.z());
+    if (mask & (1 << i))
+      can_keep = !(sm.flags & SOF_JITTER);
+  }
+  for (int i = 0; i < pm->n_textures && can_keep; i++) {
+    const texture &tex = GameTextures[pm->textures[i]];
+    can_keep = tex.slide_u == 0 && tex.slide_v == 0;
+    AddToKey(key, GetTextureBitmap(pm->textures[i], 0));
+  }
+  const float light[3] = {r, g, b};
+  if (can_keep && DC_DrawKept(part, key, light))
+    return;
+  DrawPolygonModel(view_pos, view_tmat, Cockpit_info.model_num, normalized_time, 0, light_vec, r, g, b, mask, 0, 1);
+  DC_StopKeeping();
+}
+#endif
+
 void RenderCockpit() {
   object *player_obj = &Objects[Players[Player_num].objnum];
   vector view_pos, light_vec;
@@ -532,14 +595,27 @@ void RenderCockpit() {
     Cockpit_info.animating = true;
     Cockpit_info.buffet_amp = 0.0f;
   }
+#ifdef __DREAMCAST__
+  UpdateCockpitPose({view_x, view_y, view_z}, normalized_time);
+#endif
   //	draws lower z cockpit, and monitor glares after gauge renderering
   rend_SetZBufferState(0);
+#ifdef __DREAMCAST__
+  DrawCockpitModel(0, &view_pos, &view_tmat, normalized_time, &light_vec, light_scalar_r, light_scalar_g,
+                   light_scalar_b, Cockpit_info.nonlayered_mask);
+#else
   DrawPolygonModel(&view_pos, &view_tmat, Cockpit_info.model_num, normalized_time, 0, &light_vec, light_scalar_r,
                    light_scalar_g, light_scalar_b, Cockpit_info.nonlayered_mask, 0, 1);
+#endif
   RenderGauges(&view_pos, &view_tmat, normalized_time, (Cockpit_info.animating || Cockpit_info.resized), gauge_reset);
   rend_SetZBufferState(0);
+#ifdef __DREAMCAST__
+  DrawCockpitModel(1, &view_pos, &view_tmat, normalized_time, &light_vec, light_scalar_r, light_scalar_g,
+                   light_scalar_b, Cockpit_info.layered_mask);
+#else
   DrawPolygonModel(&view_pos, &view_tmat, Cockpit_info.model_num, normalized_time, 0, &light_vec, light_scalar_r,
                    light_scalar_g, light_scalar_b, Cockpit_info.layered_mask, 0, 1);
+#endif
 
   Cockpit_info.resized = false;
 }

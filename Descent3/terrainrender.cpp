@@ -1036,6 +1036,10 @@ void RenderTerrainRooms() {
   int i;
   if (Terrain_from_mine)
     return;
+#ifdef __DREAMCAST__
+  vector eye;
+  g3_GetViewPosition(&eye);
+#endif
   if ((Terrain_checksum + 1) == Terrain_occlusion_checksum) {
     use_occlusion = 1;
     int oz = (Viewer_object->pos.z() / TERRAIN_SIZE) / OCCLUSION_SIZE;
@@ -1073,6 +1077,10 @@ void RenderTerrainRooms() {
       continue;
     if (!IsPointVisible(&obj->pos, size, &zdist))
       continue;
+#ifdef __DREAMCAST__
+    if (DC_HiddenByTerrain(eye, true, Rooms[obj->id].min_xyz, Rooms[obj->id].max_xyz))
+      continue;
+#endif
 
     if (Check_terrain_portal && ObjectOutOfPortal(obj))
       continue;
@@ -1113,6 +1121,10 @@ void RenderAllTerrainObjects() {
   int use_occlusion = 0;
   int src_occlusion_index;
   int i;
+#ifdef __DREAMCAST__
+  vector eye;
+  g3_GetViewPosition(&eye);
+#endif
   if ((Terrain_checksum + 1) == Terrain_occlusion_checksum) {
     use_occlusion = 1;
     int oz = (Viewer_object->pos.z() / TERRAIN_SIZE) / OCCLUSION_SIZE;
@@ -1165,6 +1177,11 @@ void RenderAllTerrainObjects() {
 
       if (Check_terrain_portal && ObjectOutOfPortal(obj))
         continue;
+#ifdef __DREAMCAST__
+      const vector extent = {size, size, size};
+      if (DC_HiddenByTerrain(eye, !Terrain_from_mine, obj->pos - extent, obj->pos + extent))
+        continue;
+#endif
     }
 
     if (UseHardware) {
@@ -1361,7 +1378,9 @@ void RenderTerrain(uint8_t from_mine, int left, int top, int right, int bot) {
   }
 #endif
 
-#ifndef NEWEDITOR
+#ifdef __DREAMCAST__
+  const float kTerrainRenderDistance = DC_TerrainViewDistance();
+#elif !defined(NEWEDITOR)
   const float kTerrainRenderDistance = Detail_settings.Terrain_render_distance;
 #else
   const float kTerrainRenderDistance = 1200.0f;
@@ -2875,6 +2894,84 @@ int DrawTerrainTrianglesSoftware(int index, int bm_handle, int upper_left, int l
   return 0;
 }
 // Draws the 2 triangles of the Terrainlist[index] (hardware)
+#ifdef __DREAMCAST__
+// As the other version, but without copying points, and the two triangles of a cell are a single strip
+int DrawTerrainTrianglesHardware(int index, int bm_handle, int upper_left, int lower_right) {
+  const terrain_render_info &info = Terrain_list[index];
+  const int n = info.segment, simplemul = 1 << ((MAX_TERRAIN_LOD - 1) - info.lod);
+  const int cx = n % TERRAIN_WIDTH, cz = n / TERRAIN_WIDTH;
+  const terrain_tex_segment &texseg = Terrain_tex_seg[TerrainTexSeg(n)];
+  const int rotator = texseg.rotation & 0x0F;
+  const float tile = texseg.rotation >> 4;
+  const float *const speedup_u = TerrainUSpeedup[rotator], *const speedup_v = TerrainVSpeedup[rotator];
+  constexpr float LM_CELL = 1.0f / 128.0f;
+  const float lightmap_u = (cx % 128) * LM_CELL, lightmap_v = (128 - ((cz % 128) + simplemul)) * LM_CELL;
+  const int subx = cx % MAX_LOD_SIZE, subz = (MAX_LOD_SIZE - 1) - ((cz + (simplemul - 1)) % MAX_LOD_SIZE);
+  // The last cells of the map are a bit smaller
+  const int size_x = cx + simplemul == TERRAIN_WIDTH ? simplemul - 1 : simplemul;
+  const int size_z = cz + simplemul == TERRAIN_DEPTH ? simplemul - 1 : simplemul;
+
+  constexpr uint8_t OFF_SIDE = static_cast<uint8_t>(~CC_OFF_FAR);
+  int count = 0;
+  uint8_t all_off = OFF_SIDE;
+  // x is from the left, and down from the top
+  auto add = [&](int x, int down) {
+    g3Point *p = &World_point_buffer[n + x + (size_z - down) * TERRAIN_WIDTH];
+    const int at = (subz + down) * LOD_ROW_SIZE + subx + x;
+    p->p3_u = tile * speedup_u[at];
+    p->p3_v = tile * speedup_v[at];
+    p->p3_u2 = lightmap_u + x * LM_CELL;
+    p->p3_v2 = lightmap_v + down * LM_CELL;
+    all_off &= p->p3_codes;
+    slist[count++] = p;
+  };
+
+  rend_SetOverlayType(OT_BLEND);
+  rend_SetOverlayMap(TerrainLightmaps[TerrainLightmapQuad(n)]);
+
+  if (info.lod != MAX_TERRAIN_LOD - 1) {
+    for (int i = 0; i < size_x; i++)
+      if (info.top_edge & (1 << i))
+        add(i, 0);
+    for (int i = 0; i < size_z; i++)
+      if (info.right_edge & (1 << i))
+        add(size_x, i);
+    for (int i = 0; i < size_x; i++)
+      if (info.bottom_edge & (1 << i))
+        add(size_x - i, size_z);
+    for (int i = 0; i < size_z; i++)
+      if (info.left_edge & (1 << i))
+        add(0, size_z - i);
+    if (!all_off)
+      g3_DrawPoly(count, slist, bm_handle);
+    return 0;
+  }
+
+  add(0, 0);
+  add(size_x, 0);
+  add(size_x, size_z);
+  add(0, size_z);
+  if (all_off)
+    return 0;
+  g3Point *const upper[3] = {slist[0], slist[1], slist[3]}, *const lower[3] = {slist[3], slist[1], slist[2]};
+  const uint8_t off = slist[0]->p3_codes | slist[1]->p3_codes | slist[2]->p3_codes | slist[3]->p3_codes;
+  if (upper_left && lower_right && !off) {
+    g3_DrawPoly(4, slist, bm_handle); // its strip has the same two triangles, as nothing has to be cut off
+    return 0;
+  }
+  auto draw = [&](g3Point *const *points) {
+    if (points[0]->p3_codes & points[1]->p3_codes & points[2]->p3_codes & OFF_SIDE)
+      return;
+    g3Point *list[3] = {points[0], points[1], points[2]};
+    g3_DrawPoly(3, list, bm_handle);
+  };
+  if (upper_left)
+    draw(upper);
+  if (lower_right)
+    draw(lower);
+  return 0;
+}
+#else
 int DrawTerrainTrianglesHardware(int index, int bm_handle, int upper_left, int lower_right) {
   int i;
   int cur_seg;
@@ -3127,6 +3224,7 @@ draw_lower_right:
 #endif
   return 0;
 }
+#endif
 // Draws the 2 triangles of the Terrainlist[index] (hardware)
 int DrawTerrainTrianglesHardwareNoLight(int index, int bm_handle, int upper_left, int lower_right) {
   int i;

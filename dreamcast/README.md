@@ -44,17 +44,18 @@ where it was called, and run that in an emulator with 32 MB.
 
 ## Building
 
-You need a KallistiOS toolchain with C++ support, with `KallistiOS/addons` built, and for the PC: CMake, Ninja,
-Python 3, genisoimage and a C++ compiler.
+`setup_tools.sh` builds everything that is needed from source: KallistiOS with its compiler, zlib, plog and `HogMaker`. It
+lists the packages it needs itself. That takes up to an hour or two, once. Then build the game:
 
-1. Build `HogMaker` for the PC, which a normal build of this repository does.
-2. Build zlib for the Dreamcast, and get the headers of [plog](https://github.com/SergiusTheBest/plog).
-3. Source KallistiOS's `environ.sh`, and set `HogMaker_DIR` (the directory with `HogMakerConfig.cmake`), `ZLIB_ROOT`
-   (with `zlib.h` and `libz.a`) and `PLOG_INCLUDE_DIR`.
-4. Configure and build:
+    dreamcast/setup_tools.sh <tools directory>
+    . <tools directory>/environ.sh
+    dreamcast/build.sh builds/dreamcast
+    ninja -C builds/dreamcast
 
-       dreamcast/build.sh builds/dreamcast
-       ninja -C builds/dreamcast
+With a KallistiOS that is already there, it needs C++ support and `KallistiOS/addons`. Source its `environ.sh`, and set
+`HogMaker_DIR` (the directory with `HogMakerConfig.cmake`, from a normal build of this repository), `ZLIB_ROOT` (with
+`zlib.h` and `libz.a`, built for the Dreamcast) and `PLOG_INCLUDE_DIR` (the headers of
+[plog](https://github.com/SergiusTheBest/plog)) instead of the first two steps.
 
 ## Making a disc
 
@@ -125,9 +126,12 @@ This builds the program if it has to, and then `release/descent3-disc-maker.html
 the file to publish. It needs `utils/makeip` as well. The address should be that of the version's source code, such as its
 tag.
 
-**Don't publish disc images, not even the demo's.** The license in the readme of the demos for Windows allows copies for
-friends, but no other distribution, and no bundling with another product. To make the demo's CDI without the page, for
-yourself, set `-DDC_DEMO_INSTALLER=<path of descent3-demo.run>` and build the target `demo_cdi`, which needs
+GitHub Actions does the same (`.github/workflows/dreamcast.yml`) for every push and pull request. The page is in the
+`Descent3_Dreamcast` artifact of the run, with the symbols for the numbers on the crash screen. Pushing a tag makes a draft
+release with both. The first run takes long, as it builds the compiler, which is then kept for the next ones.
+
+Disc images of the retail game have its files in them, so those aren't for publishing. To make the demo's CDI without the page,
+set `-DDC_DEMO_INSTALLER=<path of descent3-demo.run>` and build the target `demo_cdi`, which needs
 `utils/scramble` too. `demo_data.py` tells where to find that installer.
 
 ### CD-R
@@ -190,7 +194,8 @@ screen, markers, the lists of mission messages and recent messages, and quick sa
 Two more entries there are for speed. *Frame rate* shows frames per second, how long the processor and the graphics chip
 need for a frame (the longer one counts), and the number of polygons. *Mine view distance* limits how far you see inside of
 mines, where the render depth of the options has no effect as that is only for the terrain. Things vanish in the haze of the
-room, or in the dark if it has none, before they get left out. That includes robots.
+room, or in the dark if it has none, before they get left out. That includes robots. Cutscenes ignore it, and show at least
+the default render depth outside, as their cameras can be far from what they show.
 
 To start at any level, hold Start while choosing New Game, or while choosing the mission in the list after it. The list of
 levels then has all of them, instead of those up to the first one not finished yet. Finishing a level chosen that way
@@ -275,6 +280,11 @@ Under *Options*:
   it. Menus and movies are flat. The level is drawn with half of the resolution across for each eye, and with *Red-cyan* the
   cockpit, the HUD and the menus keep all of it. It takes 1 to 3 ms more per frame in the emulator, as only the last step is
   done twice. It is off while the screen is split.
+- *Video*, *Antialias*: smoother edges. The graphics chip draws twice as many pixels from left to right and mixes every two of
+  them. So edges that are steep get smoother, and nearly level ones don't. It is off at first, and changes when the game is
+  started again. The processor has nothing more to do, but the graphics chip has: compare its time in the frame rate display.
+  The slower one of the two counts, so where the processor is, this costs nothing. It also takes about 0.2 MB of the video
+  memory for textures.
 - *Detail*, *Specular mapping*: highlights on shiny walls and on robots. For walls it has to be on when a level is loaded.
 - *Detail*, *Bump mapping*: for robots only, as in the original. The bumps are made from the brightness of the textures, and
   take up to 512 KB of video memory.
@@ -360,6 +370,11 @@ card: just the seek of a GD-ROM takes far longer.
   the original is read. Lightmaps, procedural textures, menus and fonts aren't compressed.
 - `HardwareSH4.h` has the vector instructions that vertices are transformed with. All of them have to go through
   `SH4_Transform()`, as passes over the same polygon only match if their depths are exactly the same.
+- Hills hide a lot outside, which the engine would still draw: it only knows which blocks of 256 units can see each other.
+  `DC_HiddenByTerrain()` follows the ground from the eye towards a box, so that ground, buildings and objects behind a hill are
+  left out.
+- `UpdateLightmap()` only copies the parts of a lightmap that a light has changed. The four for the ground are large, and
+  blinking lights change some of each in nearly every frame.
 - Large tables such as `GameBitmaps` and `Object_info` are a `paged_array`, which only has memory for the parts in use.
   Elements aren't next to each other, so use `TableIndex()` rather than subtracting pointers.
 - `Objects` and the high level sound slots are paged too. Call `ObjReserve()` before writing to an object that may not

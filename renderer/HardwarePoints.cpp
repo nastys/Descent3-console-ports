@@ -89,7 +89,7 @@ void g3_ProjectPoint(g3Point *p) {
 
 void g3_RotatePoints(g3Point *dest, vector *src, int count, bool project) {
 #ifdef __DREAMCAST__
-  if (!Clip_custom && SH4_Same_scale) {
+  if (!Clip_custom) {
     SH4_LoadMatrix();
     const float w2 = Window_w2, h2 = Window_h2, far_z = Far_clip_z;
     const int16_t id = static_cast<int16_t>(SH4_Matrix_id);

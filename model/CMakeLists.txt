@@ -19,3 +19,6 @@ target_include_directories(model PUBLIC
     ${PROJECT_SOURCE_DIR}/model
   >
 )
+if(DREAMCAST)
+  target_include_directories(model PRIVATE ../dreamcast)
+endif()

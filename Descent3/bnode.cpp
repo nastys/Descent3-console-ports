@@ -98,6 +98,8 @@
  */
 
 
+#include <algorithm>
+
 #include "memory.h"
 #include "bnode.h"
 #include "room.h"
@@ -295,162 +297,80 @@ int BNode_GenerateBestPathThroughRoom(int sroom, int spnt, int croom, int eroom,
   return -1;
 }
 
-static char BNode_vis[MAX_BNODES_PER_ROOM];
-#define VIS_NO_CHECK 2
-#define VIS_OK 1
-#define VIS_NO 2
+static bool BNode_CanSee(int roomnum, vector *pos, vector *node_pos, float rad, int flags) {
+  fvi_query fq;
+  fvi_info hit_info;
+
+  fq.p0 = pos;
+  fq.startroom = (roomnum > Highest_room_index && roomnum <= Highest_room_index + 8) ? GetTerrainRoomFromPos(pos) : roomnum;
+  fq.p1 = node_pos;
+  fq.rad = rad;
+  fq.thisobjnum = -1;
+  fq.ignore_obj_list = nullptr;
+  fq.flags = flags;
+
+  return fvi_FindIntersection(&fq, &hit_info) == HIT_NONE;
+}
 
 int BNode_FindDirLocalVisibleBNode(int roomnum, vector *pos, vector *fvec, float rad) {
-  int i;
-  float best_dot = -1.01f;
-  float closest_dist = 800.0f;
-  int closest_node = -1;
-  bool f_retry = false;
-
-  float min_bn_rad = rad / 4.0f;
-  if (min_bn_rad > MAX_BNODE_SIZE) {
-    min_bn_rad = MAX_BNODE_SIZE;
-  }
+  constexpr float MAX_DIST = 800.0f;
+  const float min_bn_rad = std::min<float>(rad / 4.0f, MAX_BNODE_SIZE);
 
   bn_list *bnlist = BNode_GetBNListPtr(roomnum);
   if (bnlist == nullptr)
     return -1;
 
-retry:
+  // This has always been the last visible node in front, or else the last visible one behind. Looking for it takes long, so
+  // begin at the end.
+  for (bool in_front : {true, false}) {
+    for (int i = bnlist->num_nodes - 1; i >= 0; i--) {
+      vector to = bnlist->nodes[i].pos - *pos;
+      scalar dist = vm_NormalizeVector(&to);
 
-  for (i = 0; i < bnlist->num_nodes; i++) {
-    vector to = bnlist->nodes[i].pos - *pos;
-    scalar dist = vm_NormalizeVector(&to);
-
-    if (dist < closest_dist) {
-      scalar dot = vm_Dot3Product(*fvec, to);
-
-      if (dot > 0.0f || f_retry) {
-        /* float node_size = 0.0f;
-
-                                        if(!f_retry)
-                                        {
-                                                for(j = 0; j < bnlist->nodes[i].num_edges; j++)
-                                                {
-                                                        if(bnlist->nodes[i].edges[j].max_rad > node_size)
-                                                        {
-                                                                node_size = bnlist->nodes[i].edges[j].max_rad;
-                                                        }
-                                                }
-                                        }
-        */
-        if (!f_retry || (f_retry && BNode_vis[i] == VIS_NO_CHECK)) {
-          fvi_query fq;
-          fvi_info hit_info;
-
-          fq.p0 = pos;
-          fq.startroom = (roomnum > Highest_room_index && roomnum <= Highest_room_index + 8)
-                             ? GetTerrainRoomFromPos(pos)
-                             : roomnum;
-          fq.p1 = &bnlist->nodes[i].pos;
-          fq.rad = min_bn_rad;
-          fq.thisobjnum = -1;
-          fq.ignore_obj_list = nullptr;
-          fq.flags = FQ_CHECK_OBJS | FQ_NO_RELINK | FQ_IGNORE_NON_LIGHTMAP_OBJECTS;
-
-          if (fvi_FindIntersection(&fq, &hit_info) == HIT_NONE) {
-            BNode_vis[i] = VIS_OK;
-            best_dot = dot;
-            closest_node = i;
-          } else {
-            if (!f_retry) {
-              BNode_vis[i] = VIS_NO;
-            } else {
-              if (BNode_vis[i] == VIS_OK) {
-                closest_node = i;
-              }
-            }
-          }
-        } else {
-          if (f_retry && BNode_vis[i] == VIS_OK) {
-            closest_node = i;
-          }
-        }
-      } else {
-        BNode_vis[i] = VIS_NO_CHECK;
-      }
-    } else {
-      BNode_vis[i] = VIS_NO_CHECK;
+      if (dist < MAX_DIST && (vm_Dot3Product(*fvec, to) > 0.0f) == in_front &&
+          BNode_CanSee(roomnum, pos, &bnlist->nodes[i].pos, min_bn_rad,
+                       FQ_CHECK_OBJS | FQ_NO_RELINK | FQ_IGNORE_NON_LIGHTMAP_OBJECTS))
+        return i;
     }
   }
 
-  if (closest_node == -1 && !f_retry) {
-    f_retry = true;
-    goto retry;
-  }
-
   ASSERT(bnlist->num_nodes > 0);
-  if (closest_node == -1 && bnlist->num_nodes > 0) {
-    closest_node = ps_rand() % bnlist->num_nodes;
-  }
-
-  ASSERT(closest_node != -1);
-
-  return closest_node;
+  return bnlist->num_nodes > 0 ? ps_rand() % bnlist->num_nodes : -1;
 }
 
 int BNode_FindClosestLocalVisibleBNode(int roomnum, vector *pos, float rad) {
-  int i, j;
-  float closest_dist = 800.0f;
-  int closest_node = -1;
-  bool f_retry = false;
-
-  float min_bn_rad = rad / 4.0f;
-  if (min_bn_rad > MAX_BNODE_SIZE) {
-    min_bn_rad = MAX_BNODE_SIZE;
-  }
+  constexpr float MAX_DIST = 800.0f;
+  const float min_bn_rad = std::min<float>(rad / 4.0f, MAX_BNODE_SIZE);
 
   bn_list *bnlist = BNode_GetBNListPtr(roomnum);
   ASSERT(bnlist);
 
-retry:
+  static float dists[MAX_BNODES_PER_ROOM];
+  int closest_node = -1; // no matter if it can be seen
+  for (int i = 0; i < bnlist->num_nodes; i++) {
+    dists[i] = BNode_QuickDist(&bnlist->nodes[i].pos, pos);
+    if (dists[i] < (closest_node < 0 ? MAX_DIST : dists[closest_node]))
+      closest_node = i;
 
-  for (i = 0; i < bnlist->num_nodes; i++) {
-    float dist = BNode_QuickDist(&bnlist->nodes[i].pos, pos);
-
-    if (dist < closest_dist) {
-      float node_size = 0.0f;
-
-      if (!f_retry) {
-        for (j = 0; j < bnlist->nodes[i].num_edges; j++) {
-          if (bnlist->nodes[i].edges[j].max_rad > node_size) {
-            node_size = bnlist->nodes[i].edges[j].max_rad;
-          }
-        }
-      }
-
-      if (f_retry || node_size >= min_bn_rad) {
-        fvi_query fq;
-        fvi_info hit_info;
-
-        if (!f_retry) {
-          fq.p0 = pos;
-          fq.startroom = (roomnum > Highest_room_index && roomnum <= Highest_room_index + 8)
-                             ? GetTerrainRoomFromPos(pos)
-                             : roomnum;
-          fq.p1 = &bnlist->nodes[i].pos;
-          fq.rad = min_bn_rad;
-          fq.thisobjnum = -1;
-          fq.ignore_obj_list = nullptr;
-          fq.flags = 0;
-        }
-
-        if (f_retry || fvi_FindIntersection(&fq, &hit_info) == HIT_NONE) {
-          closest_dist = dist;
-          closest_node = i;
-        }
-      }
-    }
+    float node_size = 0.0f;
+    for (int j = 0; j < bnlist->nodes[i].num_edges; j++)
+      node_size = std::max<float>(node_size, bnlist->nodes[i].edges[j].max_rad);
+    if (node_size < min_bn_rad)
+      dists[i] = MAX_DIST;
   }
 
-  if (closest_node == -1 && !f_retry) {
-    f_retry = true;
-    goto retry;
+  // From the closest to the farthest, as checking if one can be seen takes long
+  for (;;) {
+    int next = -1;
+    for (int i = 0; i < bnlist->num_nodes; i++) {
+      if (dists[i] < (next < 0 ? MAX_DIST : dists[next]))
+        next = i;
+    }
+    if (next < 0)
+      break;
+    if (BNode_CanSee(roomnum, pos, &bnlist->nodes[next].pos, min_bn_rad, 0))
+      return next;
+    dists[next] = MAX_DIST;
   }
 
   ASSERT(bnlist->num_nodes > 0);

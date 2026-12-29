@@ -1194,6 +1194,7 @@ void SaveGameSettings() {
   Database->write("RS_stereodepth", Stereo_depth);
   Database->write("Bumpmapping", DC_Bump_mapping);
   Database->write("ShowFrameRate", DC_Show_frame_rate);
+  Database->write("Antialiasing", DC_Antialiasing);
   Database->write("MineViewDistance", DC_Mine_view_distance);
 #endif
   Database->write("RS_fov", static_cast<int>(Render_FOV_setting));
@@ -1371,6 +1372,7 @@ void LoadGameSettings() {
 #ifdef __DREAMCAST__
   Database->read("Bumpmapping", &DC_Bump_mapping);
   Database->read("ShowFrameRate", &DC_Show_frame_rate);
+  Database->read("Antialiasing", &DC_Antialiasing);
   Database->read_int("MineViewDistance", &DC_Mine_view_distance);
   tempval = SHAPE_NORMAL;
   Database->read_int("RS_shape", &tempval);

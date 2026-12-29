@@ -666,6 +666,9 @@
 #include "cinematics.h"
 #include "cockpit.h"
 #include "config.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 #include "controls.h"
 #include "dedicated_server.h"
 #include "demofile.h"
@@ -994,6 +997,9 @@ void SetScreenMode(int sm, bool force_res_change) {
       Render_preferred_state.bit_depth = scr_bitdepth;
       Render_preferred_state.fullscreen = Game_fullscreen;
 
+#ifdef __DREAMCAST__
+      DC_SetAntialiasing(DC_Antialiasing);
+#endif
       rend_initted = rend_Init(PreferredRenderer, Descent, &Render_preferred_state);
       rend_width = rend_height = 0;
     } else {

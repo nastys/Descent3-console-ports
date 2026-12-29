@@ -81,8 +81,7 @@ add_custom_target(disc ALL
 
 # What gets made from the program. None of it is part of a normal build.
 #   disc_maker   the web page that makes disc images from a retail copy
-#   demo_cdi     the demo for a CD-R, with DC_DEMO_INSTALLER. Not to be published, as the demo's license only allows copies
-#                for friends. The web page makes the same from the installer.
+#   demo_cdi     the demo for a CD-R, with DC_DEMO_INSTALLER. The web page makes the same from the installer.
 set(DC_SOURCE_URL "" CACHE STRING "Address of this version's source code, for the web page")
 set(DC_DEMO_INSTALLER "" CACHE FILEPATH "descent3-demo.run of Loki's demo for Linux. See demo_data.py.")
 set(RELEASE_DIR "${CMAKE_BINARY_DIR}/release")
@@ -109,13 +108,19 @@ if(DC_DEMO_INSTALLER)
   add_dependencies(demo_cdi disc)
 endif()
 
-# See platform.cmake. These options come after the default -Os.
+# See platform.cmake. These options come after the default -Os. A square root is one instruction if it doesn't have
+# to report errors.
 foreach(TARGET bitmap renderer fix vecmat model physics sndlib libmve libacm)
   if(TARGET ${TARGET})
-    target_compile_options(${TARGET} PRIVATE -O2)
+    target_compile_options(${TARGET} PRIVATE -O2 -fno-math-errno)
   endif()
 endforeach()
 set_source_files_properties(page_pack.cpp vq_encode.cpp PROPERTIES COMPILE_OPTIONS -O2)
+# These take most of the time of a frame outdoors
+foreach(FILE render.cpp terrainrender.cpp TerrainSearch.cpp)
+  set_source_files_properties(${PROJECT_SOURCE_DIR}/Descent3/${FILE} TARGET_DIRECTORY Descent3 PROPERTIES
+    COMPILE_OPTIONS "-O2;-fno-math-errno")
+endforeach()
 set_source_files_properties(fast_memory.c PROPERTIES COMPILE_OPTIONS
   "-O2;-fno-builtin;-fno-tree-loop-distribute-patterns")
 

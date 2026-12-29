@@ -1322,6 +1322,9 @@ static constexpr const char *dead_object_types[] = {
 };
 #define N_DEAD_OBJECT_TYPES (std::size(dead_object_types) / 2)
 #include "osiris_predefs.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 // Creates a dead version of the given object
 void CreateDeadObject(object *objp) {
   if (objp->type == OBJ_ROBOT) {
@@ -2100,6 +2103,10 @@ void DrawColoredRing(vector *pos, float r, float g, float b, float inner_alpha, 
   // check LOD level
   ASSERT(lod >= 0 && lod <= 2);
   int i, numSegments = lodSegments[lod];
+#ifdef __DREAMCAST__
+  if (DC_DrawRing(*pos, circleVecs[lod], numSegments, size * inner_ring_ratio, size, r, g, b, inner_alpha, outer_alpha))
+    return;
+#endif
 
   // get the view matrix
   matrix viewOrient;

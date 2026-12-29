@@ -351,6 +351,7 @@ float Render_FOV_setting = 72.0f;
 #ifdef __DREAMCAST__
 bool DC_Bump_mapping = false;
 bool DC_Show_frame_rate = false;
+bool DC_Antialiasing = false;
 int DC_Mine_view_distance = 0;
 // Pictures for both eyes
 int Stereo_picture = STEREO_OFF, Stereo_depth = 5;
@@ -802,6 +803,7 @@ struct video_menu {
   bool *bars = nullptr;
   int *stereo = nullptr;
   short *stereo_depth = nullptr;
+  bool *antialiasing = nullptr;
 #endif
 
   int *bitdepth = nullptr; // bitdepths
@@ -884,6 +886,9 @@ struct video_menu {
 #endif
     filtering = sheet->AddLongCheckBox(TXT_BILINEAR, (Render_preferred_state.filtering != 0));
     mipmapping = sheet->AddLongCheckBox(TXT_MIPMAPPING, (Render_preferred_state.mipping != 0));
+#ifdef __DREAMCAST__
+    antialiasing = sheet->AddLongCheckBox("ANTIALIAS (RESTART)", DC_Antialiasing); // see DC_SetAntialiasing()
+#endif
 
 #ifndef __DREAMCAST__ // which always waits for the television
     sheet->NewGroup(TXT_MONITOR, 0, 130);
@@ -910,6 +915,7 @@ struct video_menu {
 #endif
 
 #ifdef __DREAMCAST__
+    DC_Antialiasing = *antialiasing;
     Stereo_picture = *stereo;
     Stereo_depth = *stereo_depth + 1;
     DC_SetStereo(Stereo_picture, Stereo_depth);

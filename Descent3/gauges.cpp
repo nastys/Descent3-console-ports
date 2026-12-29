@@ -218,6 +218,10 @@ struct tGauge {
     float f;
   } data;
   g3Point pts[4]; // points of monitor in view coordinates. (may be cached from last frame)
+#ifdef __DREAMCAST__
+  uint32_t pose = 0; // of the cockpit, for which these are right
+  vector local[4];   // the points in terms of the cockpit's position and orientation
+#endif
 };
 
 //	which monitors correspond to what faces on the cockpit model.
@@ -783,6 +787,11 @@ void RotateMonitorPosition(tGauge *gauge) {
   if (gauge->monitor->faces[0].nverts != 4)
     Int3();
 
+#ifdef __DREAMCAST__
+  // Going through all the parts that a monitor hangs on takes long
+  const bool known = Cockpit_pose && gauge->pose == Cockpit_pose;
+  gauge->pose = Cockpit_pose;
+#endif
   for (int j = 0; j < gauge->monitor->faces[0].nverts; j++) {
     //	saved the view coordinates of the monitor if the gauge is moving and/or was just initialized.
     //	if gauge is not moving, then just use these saved points and make sure to mark them as NOT PROJECTED.
@@ -792,8 +801,21 @@ void RotateMonitorPosition(tGauge *gauge) {
     // JEFFNOTE: Since we are using hardware transforms, we want to update the points all the time
     // if (Render_gauge_moving || gauge->just_init || Render_gauge_reset)
     {
+#ifdef __DREAMCAST__
+      const matrix &m = *Render_gauge_matrix;
+      if (known) {
+        const vector &l = gauge->local[j];
+        vert = *Render_gauge_pos + m.rvec * l.x() + m.uvec * l.y() + m.fvec * l.z();
+        g3_RotatePoint(&gauge->pts[j], &vert);
+        continue;
+      }
+#endif
       GetPolyModelPointInWorld(&vert, gauge->cockpit, Render_gauge_pos, Render_gauge_matrix, subnum,
                                Render_normalized_times, &vpt);
+#ifdef __DREAMCAST__
+      const vector from = vert - *Render_gauge_pos;
+      gauge->local[j] = {vm_Dot3Product(from, m.rvec), vm_Dot3Product(from, m.uvec), vm_Dot3Product(from, m.fvec)};
+#endif
       g3_RotatePoint(&gauge->pts[j], &vert);
     }
   }

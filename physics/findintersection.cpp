@@ -854,6 +854,7 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -3886,6 +3887,30 @@ vertex_ptr_list, face_normal);
 */
 // checks for collisions within a given terrain node (fvi_sub minus the recursiveness).
 // If f_check_local_nodes is set, it will look in surrounding nodes.
+#ifdef __DREAMCAST__
+// Tells if the ray is higher than a cell of the ground while it is over that, which it is for most of the cells on the way
+static inline bool PassesAboveCell(int cell) {
+  const int x = cell % TERRAIN_WIDTH, z = cell / TERRAIN_WIDTH;
+  if (x == TERRAIN_WIDTH - 1 || z == TERRAIN_DEPTH - 1)
+    return false;
+  const terrain_segment *const seg = &Terrain_seg[cell];
+  const int highest = std::max(std::max(seg[0].ypos, seg[1].ypos), std::max(seg[TERRAIN_WIDTH].ypos, seg[TERRAIN_WIDTH + 1].ypos));
+  const float rad = fvi_query_ptr->rad, height = highest * TERRAIN_HEIGHT_INCREMENT + rad + 0.5f;
+
+  const vector &from = *fvi_query_ptr->p0, &to = *fvi_query_ptr->p1;
+  const float dx = to.x() - from.x(), dy = to.y() - from.y(), dz = to.z() - from.z();
+  const float square = dx * dx + dz * dz;
+  if (square < 1.0f)
+    return std::min(from.y(), to.y()) > height;
+  // The part of the ray which is closer to the middle of the cell than its corners are, in either direction
+  const float inv = 1.0f / square;
+  const float reach = (TERRAIN_SIZE * 0.7072f + rad + 0.5f) * std::sqrt(inv);
+  const float middle = ((x + 0.5f) * TERRAIN_SIZE - from.x()) * dx + ((z + 0.5f) * TERRAIN_SIZE - from.z()) * dz;
+  const float t = std::clamp(middle * inv + (dy < 0 ? reach : -reach), 0.0f, 1.0f); // where it is the lowest
+  return from.y() + dy * t > height;
+}
+#endif
+
 inline void check_terrain_node(int cur_node, bool f_check_local_nodes, bool f_check_ground) {
   vector hit_point;
   float cur_dist;
@@ -3956,7 +3981,11 @@ inline void check_terrain_node(int cur_node, bool f_check_local_nodes, bool f_ch
                  fvi_query_ptr->rad >=
              fvi_query_ptr->p1->y()) &&
         !(Terrain_seg[cur_node].flags & TF_INVISIBLE) &&
-        !(fvi_query_ptr->flags & (FQ_IGNORE_WALLS | FQ_IGNORE_TERRAIN))) {
+        !(fvi_query_ptr->flags & (FQ_IGNORE_WALLS | FQ_IGNORE_TERRAIN))
+#ifdef __DREAMCAST__
+        && !PassesAboveCell(cur_node)
+#endif
+    ) {
 
       // check this node for ground collision
       for (i = 0; i < 2; i++) {

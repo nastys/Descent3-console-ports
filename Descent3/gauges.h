@@ -100,6 +100,9 @@ void InitGauges(tStatMask gauge_mask);
 void CloseGauges();
 
 //	renders gauges
+#ifdef __DREAMCAST__
+extern uint32_t Cockpit_pose; // differs if a part of the cockpit is somewhere else, seen from the viewer. 0 while they move
+#endif
 void RenderGauges(vector *cockpit_pos, matrix *cockpit_mat, float *normalized_times, bool moving, bool reset = false);
 
 //	flags certain gauges to be modified next frame.

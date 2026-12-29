@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "vecmat_external.h"
+
 // What the graphics chip can do beyond lib/renderer.h, and how long everything takes
 
 // Whether there is a compressed version of a texture (see vq.h), so that there is no need to read the original.
@@ -51,6 +53,43 @@ void DC_SetStereo(int mode, int depth);
 // What is drawn in between has a depth. Everything else is as far away as the screen.
 // Before drawing another part of the screen, which nothing drawn so far reaches into
 void DC_NextView();
+
+// Smoother edges between left and right, by drawing twice as many pixels. Has to be called before rend_Init().
+void DC_SetAntialiasing(bool on);
+
+// For what is at the same place on the screen in each frame, such as the cockpit. If the polygons of this slot have been kept, with
+// the same key, this draws them with the light they are given, and returns true. Else what gets drawn until DC_StopKeeping() is kept
+// for the next time. Only the light of Gouraud shaded polygons may differ.
+constexpr int NUM_KEPT = 2;
+bool DC_DrawKept(int slot, uint32_t key, const float light[3]);
+void DC_StopKeeping();
+void DC_FreeKept();
+
+// The short way to draw the faces of a model whose vertices have been rotated together, as they share most of the work.
+struct g3Point;
+union packed_uv;
+struct packed_fraction;
+// Returns false if that isn't possible here. Without light, everything is white.
+bool DC_StartModelFaces(const g3Point *points, int num, bool light);
+// For the next faces, with the alpha and blending which the renderer has been set to. The slide is added to their coordinates. Returns
+// false if there is no such texture.
+bool DC_SetModelTexture(int bm_handle, bool full_bright, float slide_u, float slide_v);
+// The coordinates of vertex i are uv[-1 - i], and those in the lightmap, unless that is -1, are in u2 and v2. Returns false if the
+// face has to be drawn the long way.
+bool DC_DrawModelFace(const int16_t *vertnums, const packed_uv *uv, int nv, int lm_handle, const packed_fraction *u2,
+                      const packed_fraction *v2);
+
+// Draws a picture that faces the viewer, turned by an angle with this cosine and sine. The light settings of the renderer count, and
+// where those need the color of the points, it is this one. Returns false if it has to be drawn the long way.
+bool DC_DrawSprite(const vector &pos, float cos_angle, float sin_angle, float width, float height, int bm_handle, int color);
+
+// Draws a ring that faces the viewer in one go, with the settings of the renderer. The circle has num points, up to 32, with a radius
+// of 1 in x and y. Returns false if it has to be drawn piece by piece.
+bool DC_DrawRing(const vector &pos, const vector *circle, int num, float inner_size, float outer_size, float r, float g, float b,
+                 float inner_alpha, float outer_alpha);
+
+// Draws a letter, if that can be done the short way
+bool DC_DrawCharacter(int bm_handle, int x1, int y1, int x2, int y2, float u, float v, float w, float h);
 
 void DC_BeginStereoWorld();
 void DC_EndStereoWorld();

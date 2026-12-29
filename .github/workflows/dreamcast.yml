@@ -1,0 +1,89 @@
+name: Dreamcast
+
+
+on:
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '**/*.md'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+  workflow_call: # from release.yml
+
+
+permissions:
+  contents: read
+
+
+# The first run builds the compiler, so let it finish rather than start another at the same time.
+concurrency:
+  group: dreamcast-${{ github.ref }}
+  cancel-in-progress: false
+
+
+jobs:
+
+  build:
+    name: Dreamcast
+    # A pull request from a branch of this repository has been built for the push already
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+
+    env:
+      TOOLS: /home/runner/dreamcast-tools
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y --no-install-recommends \
+            build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev libpng-dev curl git python3 ninja-build
+
+      - name: Setup cmake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '3.30.x'
+
+      # KallistiOS and its compiler only change with the versions in setup_tools.sh. They are saved as soon as they are built, so
+      # that an error in the game's code doesn't cost another hour.
+      - name: Restore KallistiOS and compiler
+        id: tools
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.TOOLS }}
+          key: dreamcast-tools-${{ runner.os }}-${{ hashFiles('dreamcast/setup_tools.sh', 'tools/HogMaker/**', 'lib/IOOps.h') }}
+
+      - name: Build KallistiOS and compiler
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: sh dreamcast/setup_tools.sh "$TOOLS"
+
+      - name: Save KallistiOS and compiler
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.TOOLS }}
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+
+      # The page links to the source code of the program in it, as the GPL demands
+      - name: Build the game and the disc maker page
+        run: |
+          . "$TOOLS/environ.sh"
+          sh dreamcast/build.sh builds/dreamcast
+          cmake "-DDC_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" builds/dreamcast
+          ninja -C builds/dreamcast release
+          xz -T0 -k -c builds/dreamcast/build/Descent3.elf > builds/dreamcast/release/descent3-dreamcast-symbols.elf.xz
+
+      # The page has everything in it to make disc images from someone's own copy of the game, so none are made here. The symbols
+      # turn the numbers on the crash screen into lines of code.
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Descent3_Dreamcast
+          path: builds/dreamcast/release/
+          if-no-files-found: error

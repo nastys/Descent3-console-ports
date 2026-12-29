@@ -46,6 +46,8 @@
 
 #include "3d.h"
 #include "HardwareInternal.h"
+#include "packed_texture.h"
+#include "polymodel_external.h"
 #include "NewBitmap.h"
 #include "application.h"
 #include "bitmap.h"
@@ -313,6 +315,67 @@ bool WriteLevel(uint16_t *dest, int dw, int dh, const uint16_t *src, int sw, int
   return has_alpha;
 }
 
+// Lights change a few texels of some lightmaps in every frame, in one with 128 x 128 for a quarter of the ground for example.
+// Converting all of it again takes milliseconds, so find out which parts of the rows are different. The engine does say where to
+// look, but forgets the edges it blends with their neighbors.
+struct LightmapHashes {
+  static constexpr int PART = 32, MAX_PARTS = 128 * 128 / PART;
+  int handle = -1;
+  const void *vram = nullptr;
+  uint32_t last_used = 0;
+  uint32_t hashes[MAX_PARTS];
+};
+LightmapHashes Lightmap_hashes[8];
+
+// Brings a lightmap which is in video memory up to date. Returns false if all of it has to be written.
+bool UpdateLightmap(const Texture &tex, const bms_lightmap &lm) {
+  constexpr int PART = LightmapHashes::PART;
+  // Around the others are texels which repeat the last ones
+  if (!lm.data || lm.width != tex.w || lm.height != tex.h || lm.width % PART || lm.width * lm.height > PART * LightmapHashes::MAX_PARTS)
+    return false;
+  LightmapHashes *found = &Lightmap_hashes[0];
+  for (auto &entry : Lightmap_hashes) {
+    if (entry.handle == tex.handle) {
+      found = &entry;
+      break;
+    }
+    if (entry.last_used < found->last_used)
+      found = &entry;
+  }
+  const bool known = found->handle == tex.handle && found->vram == tex.vram;
+  found->handle = tex.handle;
+  found->vram = tex.vram;
+  found->last_used = Frame_number;
+
+  auto *dest = static_cast<uint16_t *>(tex.vram);
+  const uint32_t *columns = TwiddledColumns(tex.w, tex.h);
+  typedef uint32_t __attribute__((may_alias)) word;
+  const uint16_t *src = lm.data;
+  uint32_t *last = found->hashes;
+  for (int y = 0; y < lm.height; y++) {
+    for (int x = 0; x < lm.width; x += PART, src += PART, last++) {
+      const word *from = reinterpret_cast<const word *>(src);
+      uint32_t sum = 0, sums = 0;
+      for (int i = 0; i < PART / 2; i += 4) {
+        if (!(i & 4))
+          __builtin_prefetch(from + 16);
+        sums += sum += *from++;
+        sums += sum += *from++;
+        sums += sum += *from++;
+        sums += sum += *from++;
+      }
+      const uint32_t hash = sums * 31 + sum;
+      if (hash == *last && known)
+        continue;
+      *last = hash;
+      uint16_t *dest_row = dest + TwiddledIndex(0, y, tex.w, tex.h);
+      for (int i = 0; i < PART; i++)
+        dest_row[columns[x + i]] = ConvertTexel(src[i], false, false);
+    }
+  }
+  return true;
+}
+
 // Lightmaps with a copy in both memories, the last used at the end. Dynamic lighting reads the lightmaps near the player
 // each frame, so a few are kept.
 std::vector<int> Lightmap_copies;
@@ -575,6 +638,17 @@ Texture *UseTexture(int handle, int map_type) {
     return &Textures[slot];
   }
 
+  if (is_lightmap && slot >= 0 && !(flags & LF_BRAND_NEW)) {
+    bms_lightmap &lm = GameLightmaps[handle];
+    if (UpdateLightmap(Textures[slot], lm)) {
+      lm.flags &= ~(LF_CHANGED | LF_LIMITS);
+      KeepLightmapCopy(handle);
+      Textures[slot].last_used = Frame_number;
+      gpu_last_uploaded++;
+      return &Textures[slot];
+    }
+  }
+
   if (!is_lightmap) {
     if (Texture *compressed = UseCompressed(handle, slot))
       return compressed;
@@ -655,6 +729,9 @@ Texture *UseTexture(int handle, int map_type) {
     if (GameLightmaps[handle].source && !GameLightmaps[handle].checksum) // this is the first time
       GameLightmaps[handle].checksum = Checksum(tex);
     GameLightmaps[handle].flags &= ~(LF_CHANGED | LF_BRAND_NEW | LF_LIMITS);
+    for (auto &entry : Lightmap_hashes)
+      if (entry.handle == handle)
+        entry.handle = -1;
     KeepLightmapCopy(handle);
   } else {
     GameBitmaps[handle].flags &= ~(BF_CHANGED | BF_BRAND_NEW);
@@ -858,6 +935,10 @@ float Stereo_separation = 0; // pixels between the images of something very far 
 bool Stereo_world = false;   // what is drawn has a depth
 float Flat_disparity = 0;    // pixels between the images of what has no depth
 bool Scene_doubled = false;  // this scene has two halves
+// With antialiasing, the chip draws a picture twice as wide and mixes every two pixels. Positions have to be scaled for that,
+// which SendDoubled() does itself.
+bool Antialiasing = false;
+float X_scale = 1;
 bool Scene_to_texture = false;
 pvr_ptr_t Stereo_vram = nullptr;
 
@@ -868,7 +949,7 @@ inline uint32_t PackDisparity(float pixels) {
 // What is left of a strip on one side of the middle of the picture. The strip is a convex polygon. Returns the number of
 // vertices, in strip order.
 int CutAtMiddle(const pvr_vertex_t *in, int nv, bool left, pvr_vertex_t *out) {
-  constexpr float MIDDLE = SCREEN_W / 2;
+  const float MIDDLE = Antialiasing ? SCREEN_W : SCREEN_W / 2;
   static pvr_vertex_t cut[MAX_CLIPPED_VERTS * 2];
   // Along the outline, those with even numbers come first, and the others on the way back
   auto corner = [=](int i) -> const pvr_vertex_t & {
@@ -924,7 +1005,7 @@ void SendDoubled(const uint8_t *data, size_t size) {
   constexpr int AT_ONCE = 64;
   alignas(32) static pvr_vertex_t buffer[AT_ONCE + MOST_FOR_STRIP];
   static pvr_vertex_t strip[MAX_CLIPPED_VERTS];
-  constexpr float MIDDLE = SCREEN_W / 2;
+  const float MIDDLE = Antialiasing ? SCREEN_W : SCREEN_W / 2, x_scale = Antialiasing ? 1.0f : 0.5f;
   auto copy = [](pvr_vertex_t *to, const pvr_vertex_t *from) {
     typedef uint32_t __attribute__((may_alias)) word;
     auto *a = reinterpret_cast<word *>(to);
@@ -935,7 +1016,7 @@ void SendDoubled(const uint8_t *data, size_t size) {
   pvr_vertex_t *out = buffer;
   for (int eye = 0; eye < 2; eye++) {
     const float offset = eye ? MIDDLE : 0;
-    const float scale = (eye ? 0.25f : -0.25f) / DISPARITY_UNITS; // half of the distance, at half of the width
+    const float scale = (eye ? 0.5f : -0.5f) * x_scale / DISPARITY_UNITS; // half of the distance, at half of the width
     const pvr_vertex_t *header = nullptr;                         // not sent yet
     for (const pvr_vertex_t *from = begin; from < end;) {
       if (from->flags < PVR_CMD_VERTEX) {
@@ -949,7 +1030,7 @@ void SendDoubled(const uint8_t *data, size_t size) {
       do {
         __builtin_prefetch(from + 1);
         command = from->flags;
-        const float x = offset + from->x * 0.5f + static_cast<int16_t>(command) * scale;
+        const float x = offset + from->x * x_scale + static_cast<int16_t>(command) * scale;
         to->flags = command & 0xFFFF0000;
         to->x = x;
         copy(to++, from++);
@@ -1002,6 +1083,7 @@ void OpenScene() {
   else
     pvr_scene_begin();
   Scene_doubled = Scene_to_texture || Stereo_mode == STEREO_SIDE_BY_SIDE;
+  X_scale = Antialiasing && !Scene_doubled ? 2.0f : 1.0f;
   pvr_list_begin(PVR_LIST_OP_POLY);
   Op_used = Pt_buffer.used = Tr_buffer.used = 0;
   std::fill(std::begin(Last_state_valid), std::end(Last_state_valid), false);
@@ -1348,12 +1430,72 @@ void DrawBumps(const Texture &tex, uint8_t wrap, const pvr_vertex_t *base, int n
   }
 }
 
+// ---- Polygons that are drawn again
+// See DC_DrawKept(). They are kept as the chip gets them, but with the light of each vertex apart from its color.
+
+struct KeptVertex {
+  float x, y, z, u, v;
+  float light; // times that of the slot, or negative if the color doesn't depend on it
+  uint32_t flags, argb;
+};
+struct KeptRun { // polygons with the same header
+  PolyState state;
+  int handle, map_type;
+  int polys, nv;
+};
+struct KeptSetup { // of the renderer
+  uint32_t key;
+  int depth_layer, stereo_mode;
+  float x_scale, view[4], projection[4], flat_disparity, gamma;
+  bool doubled, stereo_world, filtering, textured, has_depth, has_blend;
+};
+struct KeptPolygons {
+  std::vector<KeptRun> runs;
+  std::vector<KeptVertex> verts;
+  KeptSetup setup;
+  float light[3];
+  bool valid = false;
+  bool usable = false; // else they have to be drawn anew each time
+};
+KeptPolygons Kept[NUM_KEPT];
+KeptPolygons *Keeping = nullptr;
+
+void Keep(const PolyState &state, const pvr_vertex_t *out, const Vertex *poly, int nv, bool textured, bool lit) {
+  if (gpu_state.cur_zbuffer_state || (state.tex != nullptr) != textured) {
+    Keeping->usable = false;
+    return;
+  }
+  PolyState plain = state;
+  plain.tex = nullptr;
+  const int handle = textured ? Cur_bitmap[0] : -1, map_type = Cur_map_type[0];
+  std::vector<KeptRun> &runs = Keeping->runs;
+  // The buffer of the opaque ones holds 255 vertices
+  if (runs.empty() || runs.back().nv + nv > 240 || !(runs.back().state == plain) || runs.back().handle != handle || runs.back().map_type != map_type)
+    runs.push_back({plain, handle, map_type, 0, 0});
+  runs.back().polys++;
+  runs.back().nv += nv;
+  StripOrder order(poly, nv);
+  for (int i = 0; i < nv; i++, order.Next()) {
+    const pvr_vertex_t &o = out[i];
+    float light = -1.0f;
+    if (lit) {
+      const Vertex &p = *order.cur;
+      light = std::max(0.0f, p.g / Keeping->light[1]);
+      // Light of a color of its own can't be told apart from that of the slot
+      if (fabsf(p.r - light * Keeping->light[0]) > 0.004f || fabsf(p.b - light * Keeping->light[2]) > 0.004f)
+        Keeping->usable = false;
+    }
+    Keeping->verts.push_back({o.x, o.y, o.z, o.u, o.v, light, o.flags, o.argb});
+  }
+}
+
 // Draws a convex polygon. Positions are screen coordinates in passthru mode, else clip space. What is
 // known about all of its vertices saves time.
 struct KnownVertices {
   const color_array *color = nullptr; // the same color and alpha, which the vertices don't have then
   bool same_alpha = false;
   bool inside = false; // nothing needs clipping
+  bool clear = false;  // no fog, and the vertices don't say so
 };
 void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const KnownVertices &known = {}) {
   if (nv < 3 || nv > MAX_POINTS_IN_POLY)
@@ -1464,7 +1606,7 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
   // The lightmap goes on top of the fog, so make up for what that takes away
   const float *lit = nullptr;
   float lit_color[3];
-  if (Point_fog && lightmapped && Fog_enabled) {
+  if (Point_fog && lightmapped && Fog_enabled && !known.clear) {
     if (const Texture *lm = UseTexture(Cur_bitmap[1], MAP_TYPE_LIGHTMAP)) {
       for (int i = 0; i < 3; i++)
         lit_color[i] = lm->average[i] * (1.0f / 255.0f);
@@ -1478,12 +1620,12 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
   if (!out)
     return;
 
-  const bool fogged = Fog_enabled && !Passthru;
-  const float half_w = Passthru ? 1.0f : View_w * 0.5f, half_h = Passthru ? 1.0f : View_h * -0.5f;
+  const bool fogged = Fog_enabled && !Passthru && !known.clear;
+  const float half_w = X_scale * (Passthru ? 1.0f : View_w * 0.5f), half_h = Passthru ? 1.0f : View_h * -0.5f;
   // With a single picture, which is what the glasses are given after the world, what has a disparity is drawn for the right eye.
   // That is the reticle, which is green, so the left one can't see it.
   const float shift = Scene_doubled ? 0.0f : Flat_disparity * 0.5f;
-  const float mid_x = shift + (Passthru ? 0.0f : View_x + View_w * 0.5f), mid_y = Passthru ? 0.0f : View_y + View_h * 0.5f;
+  const float mid_x = X_scale * (shift + (Passthru ? 0.0f : View_x + View_w * 0.5f)), mid_y = Passthru ? 0.0f : View_y + View_h * 0.5f;
   auto pack = [](float r, float g, float b) {
     return static_cast<uint32_t>(Gamma_8[ToByte(r)] << 16 | Gamma_8[ToByte(g)] << 8 | Gamma_8[ToByte(b)]);
   };
@@ -1514,7 +1656,7 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
       position(p, *o);
       if (specular) {
         // Only the alpha of the texture is wanted, so its color is multiplied by black, and that of the vertices is added
-        float f = Fog_enabled ? p.fog : 1.0f;
+        float f = Fog_enabled && !known.clear ? p.fog : 1.0f;
         if (fades)
           f *= p.kept;
         o->argb = 0xFF000000;
@@ -1559,6 +1701,8 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
         o->flags |= PackDisparity(Flat_disparity);
     }
   }
+  if (Keeping)
+    Keep(state, out, poly, nv, textured, !one_color && gpu_state.cur_light_state == LS_GOURAUD && gpu_state.cur_color_model != CM_MONO);
 
   if (Bump_light && textured && state.depth_write && state.list != PVR_LIST_TR_POLY)
     DrawBumps(*state.tex, state.wrap, out, nv);
@@ -1567,10 +1711,11 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
   // Blended faces don't write depth, so those can't be lightmapped this way.
   if (!lightmapped || !state.depth_write || state.list == PVR_LIST_TR_POLY)
     return;
-  if (Fog_enabled || fades) {
+  const bool lit_fog = Fog_enabled && !known.clear;
+  if (lit_fog || fades) {
     bool hidden = true;
     for (int i = 0; i < nv && hidden; i++)
-      hidden = (Fog_enabled && poly[i].fog <= 0) || (fades && poly[i].kept <= 0);
+      hidden = (lit_fog && poly[i].fog <= 0) || (fades && poly[i].kept <= 0);
     if (hidden)
       return;
   }
@@ -1605,9 +1750,9 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
     *to++ = *uv++ * uv_scale;
     lit_out->argb = 0xFFFFFFFF;
     lit_out->oargb = 0;
-    if (lm_state.offset_color) {
+    if (lit_fog || fades) {
       // The fog is already in the framebuffer, so fade the lightmap to white with it.
-      float f = Fog_enabled ? p.fog : 1.0f;
+      float f = lit_fog ? p.fog : 1.0f;
       if (fades)
         f *= p.kept;
       const uint32_t part = ToByte(f);
@@ -1615,6 +1760,111 @@ void DrawVertices(Vertex *in, int nv, bool textured, bool lightmapped, const Kno
       lit_out->oargb = (255 - part) * 0x010101;
     }
   }
+}
+
+// The same for the most common polygons, whose vertices are all on the screen, without fog. Returns false if it isn't one of
+// those.
+bool DrawSimple(const Vertex *in, int nv, bool lightmapped, const KnownVertices &known) {
+  if (!known.inside || Passthru || (Fog_enabled && !known.clear) || Fade_on || !gpu_state.cur_zbuffer_state ||
+      gpu_state.cur_alpha_type == AT_SPECULAR || gpu_state.cur_texture_quality == 0 || Bump_light || Flat_disparity != 0 ||
+      !Scene_open || Scene_doubled)
+    return false;
+
+  PolyState state;
+  state.wrap = gpu_state.cur_wrap_type;
+  state.filter = gpu_state.cur_bilinear_state && gpu_preferred_state.filtering;
+  state.tex = UseTexture(Cur_bitmap[0], Cur_map_type[0]);
+  if (!state.tex)
+    return true;
+  state.ignore_alpha = state.tex->glossy;
+  constexpr float OPAQUE = 254.0f / 255.0f;
+  const color_array *const one_color = known.color;
+  bool opaque_vertices = (one_color ? one_color->a : in[0].a) >= OPAQUE;
+  if (!one_color && !known.same_alpha)
+    for (int i = 1; i < nv; i++)
+      opaque_vertices &= in[i].a >= OPAQUE;
+  SetBlending(state, opaque_vertices);
+  state.offset_color = Fog_enabled;
+  state.depth_write = Depth_write;
+  if (state.list == PVR_LIST_OP_POLY && !Depth_write && Layer_has_blend)
+    state.list = PVR_LIST_TR_POLY;
+  Layer_has_depth = true;
+  if (state.list == PVR_LIST_TR_POLY)
+    Layer_has_blend = true;
+
+  pvr_vertex_t *out = StartPolygon(state, nv);
+  if (!out)
+    return true;
+  pvr_vertex_t *lit_out = nullptr;
+  float uv_scale = 0;
+  if (lightmapped && state.depth_write && state.list != PVR_LIST_TR_POLY) {
+    if (const Texture *lm = UseTexture(Cur_bitmap[1], MAP_TYPE_LIGHTMAP)) {
+      PolyState lm_state;
+      lm_state.tex = lm;
+      lm_state.list = PVR_LIST_TR_POLY; // so that this doesn't move the other vertices
+      lm_state.depth_cmp = PVR_DEPTHCMP_EQUAL;
+      lm_state.depth_write = false;
+      lm_state.src_blend = PVR_BLEND_DESTCOLOR;
+      lm_state.dst_blend = PVR_BLEND_ZERO;
+      lm_state.wrap = (GameLightmaps[Cur_bitmap[1]].flags & LF_WRAP) ? WT_WRAP : WT_CLAMP;
+      lm_state.offset_color = Fog_enabled;
+      uv_scale = static_cast<float>(GameLightmaps[Cur_bitmap[1]].square_res) / lm->w;
+      Layer_has_blend = true;
+      lit_out = StartPolygon(lm_state, nv);
+    }
+  }
+
+  const float z_scale = LAYER_SCALE[Depth_layer] * (Coplanar_offset ? 1.0f + 1.0f / 2048.0f : 1.0f);
+  const float half_w = X_scale * View_w * 0.5f, half_h = View_h * -0.5f;
+  const float mid_x = X_scale * (View_x + View_w * 0.5f), mid_y = View_y + View_h * 0.5f;
+  auto pack = [](float a, float r, float g, float b) -> uint32_t {
+    if (r == g && r == b)
+      return ToByte(a) << 24 | Gamma_8[ToByte(r)] * 0x010101;
+    return ToByte(a) << 24 | Gamma_8[ToByte(r)] << 16 | Gamma_8[ToByte(g)] << 8 | Gamma_8[ToByte(b)];
+  };
+  const uint32_t argb = one_color ? pack(one_color->a, one_color->r, one_color->g, one_color->b) : 0;
+  auto write = [&](const Vertex &p) {
+    const float inv = SH4_Reciprocal(p.w);
+    const float *from = &p.x;
+    const float px = *from++, py = *from++;
+    from++;
+    const float x = mid_x + half_w * (px * inv), y = mid_y + half_h * (py * inv), z = inv * z_scale;
+    out->flags = PVR_CMD_VERTEX;
+    float *to = &out->x;
+    *to++ = x;
+    *to++ = y;
+    *to++ = z;
+    *to++ = *from++;
+    *to++ = *from++;
+    out->argb = one_color ? argb : pack(p.a, p.r, p.g, p.b);
+    out->oargb = 0;
+    out++;
+    if (lit_out) {
+      lit_out->flags = PVR_CMD_VERTEX;
+      to = &lit_out->x;
+      *to++ = x;
+      *to++ = y;
+      *to++ = z;
+      *to++ = *from++ * uv_scale;
+      *to++ = *from++ * uv_scale;
+      lit_out->argb = 0xFFFFFFFF;
+      lit_out->oargb = 0;
+      lit_out++;
+    }
+  };
+  // See StripOrder
+  write(in[0]);
+  const Vertex *low = in + 1, *high = in + nv - 1;
+  while (low < high) {
+    write(*low++);
+    write(*high--);
+  }
+  if (low == high)
+    write(*low);
+  out[-1].flags = PVR_CMD_VERTEX_EOL;
+  if (lit_out)
+    lit_out[-1].flags = PVR_CMD_VERTEX_EOL;
+  return true;
 }
 
 // Applies the model/view/projection transform the engine has set up. SH4_LoadMatrix() has to come first, unless in passthru
@@ -1718,13 +1968,18 @@ bool InitHardware() {
   params.opb_sizes[PVR_LIST_PT_POLY] = PVR_BINSIZE_8;
   params.vertex_buf_size = 768 * 1024;
   params.autosort_disabled = 1;
-  params.opb_overflow_count = 3;
+  // There are twice as many tiles with antialiasing, but not twice as much in all of them together. The chip only takes this
+  // when it is set up.
+  params.fsaa_enabled = Antialiasing;
+  params.opb_overflow_count = Antialiasing ? 2 : 3;
   if (pvr_init(&params) < 0) {
     rend_SetErrorMessage("pvr_init() failed");
     return false;
   }
   pvr_set_bg_color(0, 0, 0);
-  pvr_set_zclip(LAYER_BACKGROUND / 2); // the background is a polygon at this depth, which has to be behind everything
+  // The background is a polygon at this depth, which has to be behind everything. The far corner of a part of the sky that reaches
+  // behind the viewer can be thousands of times farther away than the near one.
+  pvr_set_zclip(LAYER_BACKGROUND * 0x1p-30f);
 
   auto alloc = [](ListBuffer &buf, size_t size) {
     buf.data = static_cast<uint8_t *>(aligned_alloc(32, size));
@@ -1871,7 +2126,9 @@ static void DrawPoints(int handle, g3Point **p, int nv, int map_type, bool overl
   SH4_LoadMatrix();
   const int16_t matrix_id = static_cast<int16_t>(SH4_Matrix_id);
   const float z_bias = Z_bias;
-  const bool point_fog = Point_fog, fog = Fog_enabled;
+  const bool point_fog = Point_fog, fog = Fog_enabled && !point_fog;
+  const float to_x = fog ? SH4_Reciprocal(Projection[0][0]) : 0, to_y = fog ? SH4_Reciprocal(Projection[1][1]) : 0;
+  float farthest = 0; // squared
   float nearest = 1e30f;
   uint32_t outside = 0;
   Vertex *v = verts;
@@ -1890,8 +2147,10 @@ static void DrawPoints(int handle, g3Point **p, int nv, int map_type, bool overl
     nearest = std::min(nearest, v->w);
     if (point_fog)
       v->fog = 1.0f - pnt.p3_a;
-    else if (fog)
-      v->fog = VertexFog(*v);
+    else if (fog) {
+      const float ex = v->x * to_x, ey = v->y * to_y;
+      farthest = std::max(farthest, ex * ex + ey * ey + v->w * v->w);
+    }
     v->u = pnt.p3_u;
     v->v = pnt.p3_v;
     if (overlay) {
@@ -1909,10 +2168,416 @@ static void DrawPoints(int handle, g3Point **p, int nv, int map_type, bool overl
     }
   }
   KnownVertices known;
+  if (fog) {
+    // Most of the polygons are closer than any fog
+    known.clear = farthest < Fog_start * Fog_start * 0.999f && Fog_end > Fog_start;
+    if (!known.clear)
+      for (int i = 0; i < nv; i++)
+        verts[i].fog = VertexFog(verts[i]);
+  }
   known.color = same_color ? &color : nullptr;
   known.same_alpha = !vertex_alpha;
-  known.inside = !outside && nearest >= NEAR_W && z_bias >= 0;
-  DrawVertices(verts, nv, gpu_state.cur_texture_quality != 0, overlay, known);
+  known.inside = !outside && nearest >= NEAR_W && (z_bias >= 0 || (View_w >= SCREEN_W && View_h >= SCREEN_H)); // or the hardware clips it
+  if (!DrawSimple(verts, nv, overlay, known))
+    DrawVertices(verts, nv, gpu_state.cur_texture_quality != 0, overlay, known);
+}
+
+bool DC_DrawKept(int slot, uint32_t key, const float light[3]) {
+  KeptPolygons &kept = Kept[slot];
+  Keeping = nullptr;
+  g3_RefreshTransforms(false);
+  if (Fog_enabled || Fade_on || Bump_light)
+    return false;
+  KeptSetup setup;
+  memset(&setup, 0, sizeof(setup)); // it gets compared as a whole
+  setup.key = key;
+  setup.depth_layer = Depth_layer;
+  setup.stereo_mode = Stereo_mode;
+  setup.x_scale = X_scale;
+  setup.view[0] = View_x, setup.view[1] = View_y, setup.view[2] = View_w, setup.view[3] = View_h;
+  setup.projection[0] = Projection[0][0], setup.projection[1] = Projection[1][1];
+  setup.projection[2] = Projection[2][0], setup.projection[3] = Projection[2][1];
+  setup.flat_disparity = Flat_disparity;
+  setup.gamma = gpu_preferred_state.gamma;
+  setup.doubled = Scene_doubled;
+  setup.has_depth = Layer_has_depth;
+  setup.has_blend = Layer_has_blend;
+  setup.stereo_world = Stereo_world;
+  setup.textured = gpu_state.cur_texture_quality != 0;
+  setup.filtering = gpu_preferred_state.filtering && gpu_state.cur_bilinear_state;
+
+  if (!kept.valid || memcmp(&setup, &kept.setup, sizeof(setup))) {
+    kept.runs.clear();
+    kept.verts.clear();
+    kept.setup = setup;
+    std::copy(light, light + 3, kept.light);
+    kept.valid = kept.usable = true;
+    Keeping = &kept;
+    return false;
+  }
+  if (!kept.usable)
+    return false;
+
+  if (!std::equal(light, light + 3, kept.light)) {
+    std::copy(light, light + 3, kept.light);
+    const float r = light[0], g = light[1], b = light[2];
+    for (KeptVertex &v : kept.verts)
+      if (v.light >= 0)
+        v.argb = (v.argb & 0xFF000000) | Gamma_8[ToByte(v.light * r)] << 16 | Gamma_8[ToByte(v.light * g)] << 8 |
+                 Gamma_8[ToByte(v.light * b)];
+  }
+  const KeptVertex *from = kept.verts.data();
+  for (const KeptRun &run : kept.runs) {
+    PolyState state = run.state;
+    if (run.handle != -1)
+      state.tex = UseTexture(run.handle, run.map_type);
+    pvr_vertex_t *out = run.handle == -1 || state.tex ? StartPolygon(state, run.nv) : nullptr;
+    if (!out) {
+      from += run.nv;
+      continue;
+    }
+    Polys_drawn += run.polys - 1;
+    Layer_has_blend |= state.list == PVR_LIST_TR_POLY;
+    for (const KeptVertex *const end = from + run.nv; from < end; from++, out++) {
+      out->flags = from->flags;
+      out->x = from->x;
+      out->y = from->y;
+      out->z = from->z;
+      out->u = from->u;
+      out->v = from->v;
+      out->argb = from->argb;
+      out->oargb = 0;
+    }
+  }
+  return true;
+}
+
+void DC_StopKeeping() {
+  if (!Keeping)
+    return;
+  if (Keeping->usable) {
+    Keeping->runs.shrink_to_fit();
+    Keeping->verts.shrink_to_fit();
+  } else {
+    std::vector<KeptRun>().swap(Keeping->runs);
+    std::vector<KeptVertex>().swap(Keeping->verts);
+  }
+  Keeping = nullptr;
+}
+
+void DC_FreeKept() {
+  for (KeptPolygons &kept : Kept)
+    kept = KeptPolygons();
+  Keeping = nullptr;
+}
+
+// ---- Models
+constexpr int MAX_MODEL_VERTS = 512;
+struct ModelVertex {
+  float x, y, z; // the latter is 0 if it isn't certain to be on the screen, or if there may be fog
+  uint32_t rgb;
+} Model_verts[MAX_MODEL_VERTS];
+uint8_t Model_codes[MAX_MODEL_VERTS]; // on which sides of the screen those without z are
+PolyState Model_state;
+float Model_slide_u, Model_slide_v;
+uint32_t Model_alpha, Model_rgb_mask; // the latter is 0 for a texture that is always bright
+
+bool DC_StartModelFaces(const g3Point *points, int num, bool light) {
+  g3_RefreshTransforms(false);
+  if (num > MAX_MODEL_VERTS || Passthru || (Fog_enabled && Point_fog) || Fade_on || !gpu_state.cur_zbuffer_state ||
+      gpu_state.cur_texture_quality == 0 || Flat_disparity != 0 || !Scene_open || Scene_doubled || Z_bias != 0 || Coplanar_offset ||
+      Keeping || gpu_state.cur_color_model == CM_MONO)
+    return false;
+  const int16_t matrix_id = static_cast<int16_t>(SH4_Matrix_id);
+  const float to_x = SH4_Reciprocal(Projection[0][0]), to_y = SH4_Reciprocal(Projection[1][1]);
+  const float clear = Fog_enabled ? (Fog_end > Fog_start ? Fog_start * Fog_start * 0.999f : 0.0f) : 1e30f;
+  const float half_w = X_scale * View_w * 0.5f, half_h = View_h * -0.5f;
+  const float mid_x = X_scale * (View_x + View_w * 0.5f), mid_y = View_y + View_h * 0.5f;
+  ModelVertex *out = Model_verts;
+  for (const g3Point *p = points, *const end = points + num; p < end; p++, out++) {
+    const float x = p->p3_x, y = p->p3_y, w = p->p3_z;
+    out->z = 0;
+    const bool transformed = (p->p3_flags & PF_TRANSFORMED) && p->p3_pad == matrix_id;
+    Model_codes[p - points] = transformed ? p->p3_codes : 0;
+    if (!transformed || p->p3_codes || w < NEAR_W)
+      continue;
+    if (Fog_enabled) {
+      const float ex = x * to_x, ey = y * to_y;
+      if (ex * ex + ey * ey + w * w >= clear)
+        continue;
+    }
+    // The same steps as in DrawSimple(), as other passes have to get the same depth
+    const float inv = SH4_Reciprocal(w);
+    out->x = mid_x + half_w * (x * inv);
+    out->y = mid_y + half_h * (y * inv);
+    out->z = inv;
+    out->rgb = light ? Gamma_8[ToByte(p->p3_r)] << 16 | Gamma_8[ToByte(p->p3_g)] << 8 | Gamma_8[ToByte(p->p3_b)] : 0xFFFFFF;
+  }
+  const float z_scale = LAYER_SCALE[Depth_layer];
+  if (z_scale != 1.0f)
+    for (int i = 0; i < num; i++)
+      Model_verts[i].z *= z_scale;
+  return true;
+}
+
+bool DC_SetModelTexture(int bm_handle, bool full_bright, float slide_u, float slide_v) {
+  PolyState state;
+  state.wrap = gpu_state.cur_wrap_type;
+  state.filter = gpu_state.cur_bilinear_state && gpu_preferred_state.filtering;
+  state.tex = UseTexture(bm_handle, MAP_TYPE_BITMAP);
+  if (!state.tex)
+    return false;
+  state.ignore_alpha = state.tex->glossy;
+  const float alpha = gpu_Alpha_multiplier * gpu_Alpha_factor;
+  SetBlending(state, alpha >= 254.0f / 255.0f);
+  state.offset_color = Fog_enabled;
+  state.depth_write = Depth_write;
+  if (state.list == PVR_LIST_OP_POLY && !Depth_write && Layer_has_blend)
+    state.list = PVR_LIST_TR_POLY;
+  Model_state = state;
+  Model_alpha = ToByte(alpha) << 24;
+  Model_rgb_mask = full_bright ? 0xFFFFFF : 0;
+  Model_slide_u = slide_u;
+  Model_slide_v = slide_v;
+  return true;
+}
+
+bool DC_DrawModelFace(const int16_t *vertnums, const packed_uv *uv, int nv, int lm_handle, const packed_fraction *u2,
+                      const packed_fraction *v2) {
+  bool known = true;
+  uint8_t all_codes = 0xFF;
+  for (int i = 0; i < nv; i++) {
+    if (Model_verts[vertnums[i]].z == 0) {
+      known = false;
+      all_codes &= Model_codes[vertnums[i]];
+    } else
+      all_codes = 0;
+  }
+  if (!known)
+    return all_codes != 0; // then there is nothing to see
+  Layer_has_depth = true;
+  if (Model_state.list == PVR_LIST_TR_POLY)
+    Layer_has_blend = true;
+  pvr_vertex_t *const out = StartPolygon(Model_state, nv);
+  if (!out)
+    return true;
+  pvr_vertex_t *lit_out = nullptr;
+  float u2_scale = 0, v2_scale = 0, uv_scale = 0;
+  if (lm_handle != -1 && Model_state.depth_write && Model_state.list != PVR_LIST_TR_POLY) {
+    if (const Texture *lm = UseTexture(lm_handle, MAP_TYPE_LIGHTMAP)) {
+      const bms_lightmap &map = GameLightmaps[lm_handle];
+      PolyState lm_state;
+      lm_state.tex = lm;
+      lm_state.list = PVR_LIST_TR_POLY;
+      lm_state.depth_cmp = PVR_DEPTHCMP_EQUAL;
+      lm_state.depth_write = false;
+      lm_state.src_blend = PVR_BLEND_DESTCOLOR;
+      lm_state.dst_blend = PVR_BLEND_ZERO;
+      lm_state.wrap = (map.flags & LF_WRAP) ? WT_WRAP : WT_CLAMP;
+      lm_state.offset_color = Fog_enabled;
+      const float scale = 1.0f / map.square_res;
+      u2_scale = map.width * scale;
+      v2_scale = map.height * scale;
+      uv_scale = static_cast<float>(map.square_res) / lm->w;
+      Layer_has_blend = true;
+      lit_out = StartPolygon(lm_state, nv);
+    }
+  }
+  const uint32_t alpha = Model_alpha, bright = Model_rgb_mask;
+  const float slide_u = Model_slide_u, slide_v = Model_slide_v;
+  pvr_vertex_t *o = out;
+  auto write = [&](int i) {
+    const ModelVertex &from = Model_verts[vertnums[i]];
+    const packed_uv &t = uv[-1 - i];
+    o->flags = PVR_CMD_VERTEX;
+    o->x = from.x;
+    o->y = from.y;
+    o->z = from.z;
+    o->u = t.u + slide_u;
+    o->v = t.v + slide_v;
+    o->argb = alpha | from.rgb | bright;
+    o->oargb = 0;
+    o++;
+    if (lit_out) {
+      lit_out->flags = PVR_CMD_VERTEX;
+      lit_out->x = from.x;
+      lit_out->y = from.y;
+      lit_out->z = from.z;
+      lit_out->u = u2[i] * u2_scale * uv_scale;
+      lit_out->v = v2[i] * v2_scale * uv_scale;
+      lit_out->argb = 0xFFFFFFFF;
+      lit_out->oargb = 0;
+      lit_out++;
+    }
+  };
+  // See StripOrder
+  write(0);
+  int low = 1, high = nv - 1;
+  while (low < high) {
+    write(low++);
+    write(high--);
+  }
+  if (low == high)
+    write(low);
+  o[-1].flags = PVR_CMD_VERTEX_EOL;
+  if (lit_out)
+    lit_out[-1].flags = PVR_CMD_VERTEX_EOL;
+  if (Bump_light && Model_state.depth_write && Model_state.list != PVR_LIST_TR_POLY)
+    DrawBumps(*Model_state.tex, Model_state.wrap, out, nv);
+  return true;
+}
+
+bool DC_DrawSprite(const vector &pos, float cos_angle, float sin_angle, float width, float height, int bm_handle, int color) {
+  const auto light = gpu_state.cur_light_state;
+  if (Point_fog || gpu_state.cur_texture_quality == 0 || gpu_Overlay_type != OT_NONE || Clip_custom ||
+      (light != LS_NONE && light != LS_FLAT_GOURAUD && color == -1))
+    return false;
+  g3_RefreshTransforms(false);
+  gpu_BindTexture(bm_handle, MAP_TYPE_BITMAP, 0);
+  SH4_LoadMatrix();
+  static Vertex verts[4];
+  Vertex center;
+  SH4_Transform(pos, &center.x, &center.y, &center.w);
+  center.w += Z_bias;
+  // All of it is at the same depth
+  const float scale_x = vm_Dot3Product(View_matrix.rvec, Unscaled_matrix.rvec);
+  const float scale_y = vm_Dot3Product(View_matrix.uvec, Unscaled_matrix.uvec);
+  uint32_t outside = center.w < NEAR_W;
+  for (int i = 0; i < 4; i++) {
+    const bool right = i == 1 || i == 2, bottom = i >= 2;
+    const float x = right ? width : -width, y = bottom ? -height : height;
+    Vertex &v = verts[i];
+    v.x = center.x + (x * cos_angle + y * sin_angle) * scale_x;
+    v.y = center.y + (y * cos_angle - x * sin_angle) * scale_y;
+    v.w = center.w;
+    v.u = right;
+    v.v = bottom;
+    outside |= (v.x < -v.w) | (v.x > v.w) | (v.y < -v.w) | (v.y > v.w);
+  }
+  const ddgr_color c = light == LS_NONE ? 0xFFFFFF : light == LS_FLAT_GOURAUD ? gpu_state.cur_color : color;
+  constexpr float SCALE = 1.0f / 255.0f;
+  const color_array flat = {GR_COLOR_RED(c) * SCALE, GR_COLOR_GREEN(c) * SCALE, GR_COLOR_BLUE(c) * SCALE,
+                            gpu_Alpha_multiplier * gpu_Alpha_factor};
+  KnownVertices known;
+  known.color = &flat;
+  known.same_alpha = true;
+  known.inside = !outside;
+  if (Fog_enabled) {
+    known.clear = true;
+    for (Vertex &v : verts) {
+      v.fog = VertexFog(v);
+      known.clear &= v.fog >= 1.0f;
+    }
+  }
+  if (!DrawSimple(verts, 4, false, known))
+    DrawVertices(verts, 4, true, false, known);
+  return true;
+}
+
+bool DC_DrawRing(const vector &pos, const vector *circle, int num, float inner_size, float outer_size, float r, float g, float b,
+                 float inner_alpha, float outer_alpha) {
+  if (Passthru || Fade_on || Point_fog || !gpu_state.cur_zbuffer_state || Flat_disparity != 0 || !Scene_open || Scene_doubled ||
+      Clip_custom || Keeping || num < 3 || num > 32)
+    return false;
+  g3_RefreshTransforms(false);
+  SH4_LoadMatrix();
+  Vertex center;
+  SH4_Transform(pos, &center.x, &center.y, &center.w);
+  center.w += Z_bias;
+  if (center.w < NEAR_W)
+    return false;
+  if (Fog_enabled) {
+    const float reach = Fog_start - outer_size;
+    const float ex = center.x * SH4_Reciprocal(Projection[0][0]), ey = center.y * SH4_Reciprocal(Projection[1][1]);
+    if (Fog_end <= Fog_start || reach <= 0 || ex * ex + ey * ey + center.w * center.w >= reach * reach)
+      return false;
+  }
+  // All of it is at the same depth
+  const float scale_x = vm_Dot3Product(View_matrix.rvec, Unscaled_matrix.rvec);
+  const float scale_y = vm_Dot3Product(View_matrix.uvec, Unscaled_matrix.uvec);
+  const float guard_x = View_w >= SCREEN_W ? 4.0f : 1.0f, guard_y = View_h >= SCREEN_H ? 4.0f : 1.0f;
+  const float reach_x = fabsf(outer_size * scale_x), reach_y = fabsf(outer_size * scale_y);
+  if (fabsf(center.x) - reach_x > center.w || fabsf(center.y) - reach_y > center.w)
+    return true; // out of sight
+  if (fabsf(center.x) + reach_x > center.w * guard_x || fabsf(center.y) + reach_y > center.w * guard_y)
+    return false;
+
+  const float alpha = gpu_Alpha_multiplier * gpu_Alpha_factor;
+  PolyState state;
+  state.wrap = gpu_state.cur_wrap_type;
+  state.filter = gpu_state.cur_bilinear_state && gpu_preferred_state.filtering;
+  SetBlending(state, std::min(inner_alpha, outer_alpha) * alpha >= 254.0f / 255.0f);
+  state.offset_color = false;
+  state.depth_write = Depth_write;
+  if (state.list == PVR_LIST_OP_POLY && !Depth_write && Layer_has_blend)
+    state.list = PVR_LIST_TR_POLY;
+  Layer_has_depth = true;
+  if (state.list == PVR_LIST_TR_POLY)
+    Layer_has_blend = true;
+  pvr_vertex_t *out = StartPolygon(state, 2 * num + 2);
+  if (!out)
+    return true;
+
+  const float inv = SH4_Reciprocal(center.w);
+  const float z = inv * LAYER_SCALE[Depth_layer] * (Coplanar_offset ? 1.0f + 1.0f / 2048.0f : 1.0f);
+  const float half_w = X_scale * View_w * 0.5f * inv, half_h = View_h * -0.5f * inv;
+  const float mid_x = X_scale * (View_x + View_w * 0.5f) + half_w * center.x, mid_y = View_y + View_h * 0.5f + half_h * center.y;
+  const float grow_x = half_w * scale_x, grow_y = half_h * scale_y;
+  const uint32_t rgb = Gamma_8[ToByte(r)] << 16 | Gamma_8[ToByte(g)] << 8 | Gamma_8[ToByte(b)];
+  const uint32_t outer = ToByte(outer_alpha * alpha) << 24 | rgb, inner = ToByte(inner_alpha * alpha) << 24 | rgb;
+  auto write = [&](const vector &c, float size, uint32_t argb) {
+    out->flags = PVR_CMD_VERTEX;
+    out->x = mid_x + grow_x * (c.x() * size);
+    out->y = mid_y + grow_y * (c.y() * size);
+    out->z = z;
+    out->u = out->v = 0;
+    out->argb = argb;
+    out->oargb = 0;
+    out++;
+  };
+  for (int i = 0; i <= num; i++) {
+    const vector &c = circle[i < num ? i : 0];
+    write(c, outer_size, outer);
+    write(c, inner_size, inner);
+  }
+  out[-1].flags = PVR_CMD_VERTEX_EOL;
+  return true;
+}
+
+bool DC_DrawCharacter(int bm_handle, int x1, int y1, int x2, int y2, float u, float v, float w, float h) {
+  if (gpu_state.cur_zbuffer_state || gpu_state.cur_texture_quality == 0 || gpu_state.cur_light_state != LS_FLAT_GOURAUD ||
+      gpu_state.cur_alpha_type & ATF_VERTEX || gpu_state.cur_alpha_type == AT_SPECULAR || Flat_disparity != 0 || Bump_light || Keeping)
+    return false;
+  g3_RefreshTransforms(true);
+
+  PolyState state;
+  state.wrap = gpu_state.cur_wrap_type;
+  state.filter = gpu_state.cur_bilinear_state && gpu_preferred_state.filtering;
+  state.tex = UseTexture(bm_handle, MAP_TYPE_BITMAP);
+  if (!state.tex)
+    return true;
+  state.ignore_alpha = state.tex->glossy;
+  const float alpha = gpu_Alpha_multiplier * gpu_Alpha_factor;
+  SetBlending(state, alpha >= 254.0f / 255.0f);
+  state.depth_write = false;
+  if (Layer_has_depth || Layer_has_blend || state.list == PVR_LIST_PT_POLY)
+    state.list = PVR_LIST_TR_POLY;
+  if (state.list == PVR_LIST_TR_POLY)
+    Layer_has_blend = true;
+  const float z = LAYER_SCALE[Depth_layer] * (Layer_has_depth ? LAYER_OVERLAY : LAYER_BACKGROUND);
+
+  pvr_vertex_t *out = StartPolygon(state, 4);
+  if (!out)
+    return true;
+  const ddgr_color c = gpu_state.cur_color;
+  const uint32_t argb = ToByte(alpha) << 24 | Gamma_8[GR_COLOR_RED(c)] << 16 | Gamma_8[GR_COLOR_GREEN(c)] << 8 | Gamma_8[GR_COLOR_BLUE(c)];
+  const float left = X_scale * (x1 + gpu_state.clip_x1), right = X_scale * (x2 + gpu_state.clip_x1);
+  const float top = y1 + gpu_state.clip_y1, bottom = y2 + gpu_state.clip_y1;
+  out[0] = {PVR_CMD_VERTEX, left, top, z, {{u, v}}, argb, 0};
+  out[1] = {PVR_CMD_VERTEX, right, top, z, {{u + w, v}}, argb, 0};
+  out[2] = {PVR_CMD_VERTEX, left, bottom, z, {{u, v + h}}, argb, 0};
+  out[3] = {PVR_CMD_VERTEX_EOL, right, bottom, z, {{u + w, v + h}}, argb, 0};
+  return true;
 }
 
 void rend_DrawPolygon3D(int handle, g3Point **p, int nv, int map_type) {
@@ -2219,6 +2884,8 @@ float DC_StereoMargin(float z) {
 
 void DC_SetFlatDepth(float how_far) { Flat_disparity = Stereo_separation * how_far; }
 
+void DC_SetAntialiasing(bool on) { Antialiasing = on; }
+
 void DC_BeginStereoWorld() {
   if (Stereo_mode == STEREO_OFF)
     return;
@@ -2262,7 +2929,7 @@ void DC_EndStereoWorld() {
     pvr_vertex_t *v = StartPolygon(state, 4);
     for (int i = 0; i < 4 && v; i++) {
       v[i].flags = i == 3 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-      v[i].x = (i & 1) ? SCREEN_W : 0;
+      v[i].x = (i & 1) ? SCREEN_W * X_scale : 0;
       v[i].y = (i & 2) ? SCREEN_H : 0;
       v[i].z = LAYER_BACKGROUND;
       // Half a pixel away from the other half
@@ -2467,7 +3134,7 @@ void rend_DrawMovieFrame(int x, int y, int w, int h) {
   for (int i = 0; i < 4 && v; i++) {
     const int px = (i & 1) ? w : 0, py = (i & 2) ? h : 0;
     v[i].flags = i == 3 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-    v[i].x = 320 + (x + px - 320) / g3_GetAspectRatio(); // movies are made for normal televisions
+    v[i].x = X_scale * (320 + (x + px - 320) / g3_GetAspectRatio()); // movies are made for normal televisions
     v[i].y = y + py;
     v[i].z = LAYER_BACKGROUND;
     v[i].u = px / 1024.0f;

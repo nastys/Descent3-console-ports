@@ -697,7 +697,11 @@ void RotateAllExternalRooms() {
   // Build the external room list if needed
   if (N_external_rooms == -1) {
     // Set up our z wall
+#ifdef __DREAMCAST__
+    float zclip = DC_TerrainViewDistance() * Matrix_scale.z();
+#else
     float zclip = (Detail_settings.Terrain_render_distance) * Matrix_scale.z();
+#endif
     g3_SetFarClipZ(zclip);
     N_external_rooms = 0;
 
@@ -740,6 +744,10 @@ void RotateAllExternalRooms() {
           External_room_codes[i] = CC_BEHIND;
         }
       }
+#ifdef __DREAMCAST__
+      if (!External_room_codes[i] && DC_HiddenByTerrain(Viewer_eye, false, rp->min_xyz, rp->max_xyz))
+        External_room_codes[i] = CC_OFF_BOT;
+#endif
     }
   }
 }

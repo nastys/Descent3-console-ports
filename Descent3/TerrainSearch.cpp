@@ -226,6 +226,7 @@
 #include "pserror.h"
 #include "descent.h"
 #include "game.h"
+#include "gamecinematics.h"
 #include "gameloop.h"
 #include "config.h"
 #include "dedicated_server.h"
@@ -328,6 +329,11 @@ void GetPreRotatedPoint(g3Point *dest, int x, int z, int yvalue) {
   }
 #endif
 
+#ifdef __DREAMCAST__
+  vector point = {static_cast<float>(TERRAIN_SIZE) * x, TERRAIN_HEIGHT_INCREMENT * yvalue, static_cast<float>(TERRAIN_SIZE) * z};
+  g3_RotatePoints(dest, &point, 1, false); // faster, and the renderer doesn't have to do it again
+  return;
+#endif
   dest->p3_vec = TS_PreRows[z];
   dest->p3_vec += TS_RVectorAdd * x;
   dest->p3_vec += *GetDYVector(yvalue);
@@ -346,6 +352,11 @@ void GetSpecialRotatedPoint(g3Point *dest, int x, int z, float yvalue) {
   if (yvalue > MAX_TERRAIN_HEIGHT)
     yvalue = MAX_TERRAIN_HEIGHT;
 
+#ifdef __DREAMCAST__
+  vector point = {static_cast<float>(TERRAIN_SIZE) * x, yvalue, static_cast<float>(TERRAIN_SIZE) * z};
+  g3_RotatePoints(dest, &point, 1, false);
+  return;
+#endif
   vector up_vector = {0, yvalue, 0};
   vector dyp = up_vector * *TS_View_matrix;
 
@@ -701,6 +712,19 @@ int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount) {
       if (Check_terrain_portal && check_portal && portal_and)
         continue;
 
+#ifdef __DREAMCAST__
+      if ((x2 - x1) <= 32 && !Flat_terrain && !(Terrain_from_mine && (x2 - x1) < 16)) {
+        // Far hills are drawn with fewer points, so they may be a bit lower than they are supposed to
+        const vector low = {static_cast<float>(TERRAIN_SIZE) * x1, 0, static_cast<float>(TERRAIN_SIZE) * y1};
+        const float ex = low.x() - TS_View_position->x(), ez = low.z() - TS_View_position->z();
+        const float margin = 2.0f + std::sqrt(ex * ex + ez * ez) * 0.02f;
+        const vector high = {static_cast<float>(TERRAIN_SIZE) * x2, ymax_int[0] * TERRAIN_HEIGHT_INCREMENT + margin,
+                             static_cast<float>(TERRAIN_SIZE) * y2};
+        if (DC_HiddenByTerrain(*TS_View_position, !Terrain_from_mine, low, high))
+          continue;
+      }
+#endif
+
       int midx = ((x2 - x1) / 2) + x1;
       int midy = ((y2 - y1) / 2) + y1;
 
@@ -727,6 +751,95 @@ int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount) {
   }
   return 0;
 }
+
+#ifdef __DREAMCAST__
+float DC_TerrainViewDistance() {
+  const float distance = Detail_settings.Terrain_render_distance;
+  return Cinematic_inuse ? std::max(distance, 70.0f * TERRAIN_SIZE) : distance;
+}
+
+// Follows the ground from the eye in one direction, up to some distance, and tells if it rises above a line
+static bool GroundRisesAbove(const vector &eye, bool above, float dir_x, float dir_z, float slope, float distance) {
+  constexpr float STEP = TERRAIN_SIZE;
+  constexpr float MARGIN = 1.0f; // for the rounding of heights
+  constexpr float TO_HEIGHT = 1.0f / TERRAIN_HEIGHT_INCREMENT, TO_CELL = 1.0f / TERRAIN_SIZE;
+  const float dx = dir_x * STEP * TO_CELL, dz = dir_z * STEP * TO_CELL, dh = slope * STEP * TO_HEIGHT;
+  const float inv_dx = std::fabs(dx) > 1e-4f ? 1.0f / dx : 1e4f, inv_dz = std::fabs(dz) > 1e-4f ? 1.0f / dz : 1e4f;
+  const int ahead_x = dx > 0, ahead_z = dz > 0;
+  float x = eye.x() * TO_CELL + dx * 0.5f, z = eye.z() * TO_CELL + dz * 0.5f;
+  float h = eye.y() * TO_HEIGHT + dh * 0.5f + MARGIN;
+  int left = static_cast<int>(distance * (1.0f / STEP) - 0.5f);
+  while (left > 0) {
+    const int cx = static_cast<int>(x), cz = static_cast<int>(z);
+    if (static_cast<unsigned>(cx) >= TERRAIN_WIDTH - 1 || static_cast<unsigned>(cz) >= TERRAIN_DEPTH - 1)
+      return false; // nothing hides anything out there
+    // Skip blocks of 16 x 16 or 4 x 4 cells which are lower than the line
+    int skip = 0;
+    for (int shift = 4; shift > 0 && !skip; shift -= 2) {
+      const int highest = Terrain_max_height_int[8 - shift][(cz >> shift) << (8 - shift) | cx >> shift];
+      if (highest > h)
+        continue;
+      const float to_x = (static_cast<float>(((cx >> shift) + ahead_x) << shift) - x) * inv_dx;
+      const float to_z = (static_cast<float>(((cz >> shift) + ahead_z) << shift) - z) * inv_dz;
+      const int steps = std::min(static_cast<int>(std::min(std::fabs(to_x), std::fabs(to_z))) + 1, left);
+      if (dh >= 0 || highest <= h + dh * (steps - 1))
+        skip = steps;
+    }
+    if (skip) {
+      above = true;
+      left -= skip;
+      x += dx * skip;
+      z += dz * skip;
+      h += dh * skip;
+      continue;
+    }
+    const terrain_segment *const seg = &Terrain_seg[cz * TERRAIN_WIDTH + cx];
+    const int a = seg[0].ypos, b = seg[1].ypos, c = seg[TERRAIN_WIDTH].ypos, d = seg[TERRAIN_WIDTH + 1].ypos;
+    if (above) {
+      if (std::min(std::min(a, b), std::min(c, d)) > h && !(seg->flags & TF_INVISIBLE))
+        return true;
+    } else {
+      above = std::max(std::max(a, b), std::max(c, d)) < h;
+    }
+    left--;
+    x += dx;
+    z += dz;
+    h += dh;
+  }
+  return false;
+}
+
+bool DC_HiddenByTerrain(const vector &eye, bool outside, const vector &min, const vector &max) {
+  constexpr float SPACING = 14.0f; // less than a cell, so nothing shows between two lines
+  const float half_x = (max.x() - min.x()) * 0.5f, half_z = (max.z() - min.z()) * 0.5f;
+  const float x = min.x() + half_x - eye.x(), z = min.z() + half_z - eye.z();
+  const float distance = std::sqrt(x * x + z * z);
+  if (distance < TERRAIN_SIZE * 2)
+    return false;
+  const float inv = 1.0f / distance, dir_x = x * inv, dir_z = z * inv;
+  const float depth = half_x * std::fabs(dir_x) + half_z * std::fabs(dir_z);
+  const float width = half_x * std::fabs(dir_z) + half_z * std::fabs(dir_x);
+  const float nearest = distance - depth;
+  if (nearest < TERRAIN_SIZE * 2)
+    return false;
+  // The steepest line that touches the box
+  const float rise = max.y() - eye.y();
+  const float slope = rise / (rise > 0 ? nearest : distance + depth);
+
+  const int lines = 1 + static_cast<int>(width * (2.0f / SPACING) + 0.99f);
+  const float step = lines > 1 ? 2 * width / (lines - 1) : 0;
+  // From the middle to the sides, as what can be seen often is so there
+  for (int i = 0; i < lines; i++) {
+    const int from_low = (lines - 1) / 2 + ((i & 1) ? (i + 1) / 2 : -(i / 2));
+    const float side = lines > 1 ? from_low * step - width : 0;
+    float to_x = x + dir_z * side, to_z = z - dir_x * side;
+    const float scale = 1.0f / std::sqrt(to_x * to_x + to_z * to_z);
+    if (!GroundRisesAbove(eye, outside, to_x * scale, to_z * scale, slope, nearest))
+      return false;
+  }
+  return true;
+}
+#endif
 
 // Given a position, returns the terrain segment that that position is in/over
 // returns -1 if not over terrain

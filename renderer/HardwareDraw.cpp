@@ -18,6 +18,9 @@
 
 #include "3d.h"
 #include "HardwareInternal.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 #include "pserror.h"
 #include "renderer.h"
 
@@ -248,6 +251,11 @@ void g3_DrawSphere(ddgr_color color, g3Point *pnt, float rad) {
 // corner of the bitmap, but from size*offsetx,size*offsety
 // See Jason for explaination
 void g3_DrawBitmap(vector *pos, float width, float height, int bm, int color) {
+#ifdef __DREAMCAST__
+  rend_SetTextureType(TT_LINEAR);
+  if (DC_DrawSprite(*pos, 1.0f, 0.0f, width, height, bm, color))
+    return;
+#endif
   // get the view orientation
   matrix viewOrient;
   g3_GetUnscaledMatrix(&viewOrient);
@@ -298,6 +306,15 @@ void g3_DrawBitmap(vector *pos, float width, float height, int bm, int color) {
 
 // Draws a bitmap that has been rotated about its center.  Angle of rotation is passed as 'rot_angle'
 void g3_DrawRotatedBitmap(vector *pos, angle rot_angle, float width, float height, int bm, int color) {
+#ifdef __DREAMCAST__
+  rend_SetTextureType(TT_LINEAR);
+  if (color != -1) {
+    rend_SetLighting(LS_FLAT_GOURAUD);
+    rend_SetFlatColor(color);
+  }
+  if (DC_DrawSprite(*pos, FixCos(rot_angle), FixSin(rot_angle), width, height, bm, color))
+    return;
+#endif
   // get the view orientation
   matrix viewOrient;
   g3_GetUnscaledMatrix(&viewOrient);

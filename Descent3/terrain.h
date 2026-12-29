@@ -243,6 +243,15 @@ extern uint8_t Terrain_occlusion_map[256][32];
 extern int Terrain_occlusion_checksum;
 
 extern int Check_terrain_portal;
+#ifdef __DREAMCAST__
+// How far to see outside: what the player has chosen, but at least the default in cutscenes, as their cameras can be far from what
+// they show
+float DC_TerrainViewDistance();
+
+// Tells if a box is completely behind hills, seen from the eye of the current view. The coarse table above misses most of what is.
+// "outside" is if the eye is in the open. If not, only hills beyond the point where the view leaves the ground count.
+bool DC_HiddenByTerrain(const vector &eye, bool outside, const vector &min, const vector &max);
+#endif
 extern int Terrain_checksum;
 
 // Our lighting maps for the terrain, one for each quadrant (starting at lower left)

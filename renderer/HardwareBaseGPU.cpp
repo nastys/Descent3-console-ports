@@ -30,6 +30,9 @@
 #include "grdefs.h"
 
 #include "HardwareInternal.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 #include "lightmap.h"
 
 // FIXME: Unused
@@ -139,6 +142,10 @@ void rend_DrawCircle(int x, int y, int rad) {}
 
 // Sets up a font character to draw.  We draw our fonts as pieces of textures
 void rend_DrawFontCharacter(int bm_handle, int x1, int y1, int x2, int y2, float u, float v, float w, float h) {
+#ifdef __DREAMCAST__
+  if (DC_DrawCharacter(bm_handle, x1, y1, x2, y2, u, v, w, h))
+    return;
+#endif
   g3Point *ptr_pnts[4];
   g3Point pnts[4];
   for (int i = 0; i < 4; i++) {
