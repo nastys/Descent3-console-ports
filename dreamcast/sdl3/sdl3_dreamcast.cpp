@@ -316,7 +316,7 @@ void PollMouse(int pad, const SeenInput &seen) {
 }
 
 // All controllers of a player as one. Of two sticks, the one that is held further counts.
-cont_state_t PadState(int pad) {
+cont_state_t CombinePads(int pad) {
   cont_state_t all = {};
   const auto further = [](int a, int b) { return std::abs(a) >= std::abs(b) ? a : b; };
   for (int n = 0; maple_device_t *dev = DC_Controller(pad, n); n++) {
@@ -333,6 +333,8 @@ cont_state_t PadState(int pad) {
   }
   return all;
 }
+
+cont_state_t Pads[2]; // for each player, since the last frame. The game asks for each button on its own.
 
 bool PadDrivesMenus() { return DC_ControllerDrivesMenus && DC_ControllerDrivesMenus(); }
 
@@ -433,7 +435,7 @@ uint32_t FilterStart(uint32_t buttons, bool menus, bool start_sent) {
 // Lets the controllers of the first player work the menus, which are made for a mouse and keyboard. The stick does what the D-pad does.
 void PollMenuPad(const SeenInput &seen) {
   static uint32_t held = 0; // buttons for which a press has been sent
-  const cont_state_t state = PadState(0);
+  const cont_state_t &state = Pads[0];
   const bool menus = PadDrivesMenus();
   const uint32_t buttons = FilterStart(seen.pad_buttons | state.buttons, menus, held & CONT_START);
   const int triggers[2] = {state.ltrig, state.rtrig};
@@ -489,7 +491,7 @@ void PollMenuPad(const SeenInput &seen) {
 bool Second_start = false;
 
 void PollSecondPad(const SeenInput &seen) {
-  const cont_state_t state = PadState(1);
+  const cont_state_t &state = Pads[1];
   const uint32_t buttons = seen.pad_buttons | state.buttons;
   static bool was_down = false;
   const bool down = buttons & CONT_START;
@@ -517,6 +519,7 @@ bool SDL_PollEvent(SDL_Event *event) {
     polled = true;
     for (int pad = 0; pad < 2; pad++) {
       const SeenInput seen = TakeSeenInput(pad);
+      Pads[pad] = CombinePads(pad);
       PollKeyboard(pad, seen);
       PollMouse(pad, seen);
       if (pad == 0)
@@ -553,7 +556,7 @@ int SDL_GetNumJoystickButtons(SDL_Joystick *) { return 17; }
 int SDL_GetNumJoystickHats(SDL_Joystick *) { return 1; }
 
 int16_t SDL_GetJoystickAxis(SDL_Joystick *, int axis) {
-  const cont_state_t s = PadState(DC_Current_pad);
+  const cont_state_t &s = Pads[DC_Current_pad];
   const auto &combo = Combos[DC_Current_pad];
   if (DC_Current_pad == 0 && PadDrivesMenus())
     return 0;
@@ -572,7 +575,7 @@ int16_t SDL_GetJoystickAxis(SDL_Joystick *, int axis) {
 
 bool SDL_GetJoystickButton(SDL_Joystick *, int button) {
   static const uint32_t masks[] = {CONT_A, CONT_B, CONT_X, CONT_Y, CONT_C, CONT_Z, CONT_D};
-  const cont_state_t s = PadState(DC_Current_pad);
+  const cont_state_t &s = Pads[DC_Current_pad];
   const auto &combo = Combos[DC_Current_pad];
   if (DC_Current_pad == 0 && PadDrivesMenus())
     return false;
@@ -595,7 +598,7 @@ bool SDL_GetJoystickButton(SDL_Joystick *, int button) {
 }
 
 Uint8 SDL_GetJoystickHat(SDL_Joystick *, int) {
-  const cont_state_t s = PadState(DC_Current_pad);
+  const cont_state_t &s = Pads[DC_Current_pad];
   const auto &combo = Combos[DC_Current_pad];
   if (DC_Current_pad == 0 && PadDrivesMenus())
     return SDL_HAT_CENTERED;

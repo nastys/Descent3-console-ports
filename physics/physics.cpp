@@ -2460,6 +2460,17 @@ void do_vis_physics_sim(vis_effect *vis) {
         total_force.x() = total_force.y() = total_force.z() = 0.0f;
       }
 
+#ifdef __DREAMCAST__
+      // The same without 64 bit numbers, which are slow. No step loses precision, as nothing is divided by the drag alone.
+      const float x = vis->drag / vis->mass * Frametime;
+      const vector acceleration = total_force / vis->mass;
+      // (1 - exp(-x)) / x, and what is left of that from 1, divided by x
+      const float rest = x < 0.1f ? 0.5f - x * (1.0f / 6 - x * (1.0f / 24 - x * (1.0f / 120)))
+                                  : (x - 1.0f + expf(-x)) / (x * x);
+      const float part = 1.0f - x * rest;
+      vis->pos += vis->velocity * (Frametime * part) + acceleration * (Frametime * Frametime * rest);
+      vis->velocity = vis->velocity * (1.0f - x * part) + acceleration * (Frametime * part);
+#else
       // Note: The math here is done in 64bit floats because we will run into precision problems with 32bit
       const double forceOverDrag[3] = {total_force.x() / vis->drag, total_force.y() / vis->drag, total_force.z() / vis->drag};
       const double frameTime = Frametime;
@@ -2486,6 +2497,7 @@ void do_vis_physics_sim(vis_effect *vis) {
       vis->velocity.x() = scalar(visNewVel[0]);
       vis->velocity.y() = scalar(visNewVel[1]);
       vis->velocity.z() = scalar(visNewVel[2]);
+#endif
     } else {
       vector delta_velocity = {0.0f, 0.0f, 0.0f};
 
@@ -2503,6 +2515,26 @@ void do_vis_physics_sim(vis_effect *vis) {
   if (vis->phys_flags & PF_NO_COLLIDE) {
     return;
   }
+
+#ifdef __DREAMCAST__
+  // Smoke moves a fraction of a unit in a frame, and there can be a lot of it. So check a few frames' worth at once.
+  constexpr float SMALL_MOVE = 1.0f;
+  constexpr int MAX_UNCHECKED = 6;
+  static struct {
+    vector pos; // up to here it has been checked
+    float creation_time;
+    int roomnum;
+    int frames;
+  } checked[MAX_VIS_EFFECTS];
+  auto &last = checked[vis - VisEffects];
+  if (last.creation_time != vis->creation_time || last.roomnum != vis->roomnum || last.frames == 0)
+    last = {old_pos, vis->creation_time, vis->roomnum, 0};
+  const vector moved = vis->pos - last.pos;
+  if (++last.frames < MAX_UNCHECKED && vm_Dot3Product(moved, moved) < SMALL_MOVE * SMALL_MOVE)
+    return;
+  last.frames = 0;
+  old_pos = last.pos;
+#endif
 
   Physics_vis_counter++;
 

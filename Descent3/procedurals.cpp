@@ -982,6 +982,32 @@ void DrawWaterWithLight(int handle, int lightval) {
       ychange2 = -PROC_SIZE;
     }
 
+#ifdef __DREAMCAST__
+    // The same as below, for the many texels in a row which aren't at an end of it. This is done for a whole texture in each
+    // frame, so everything that can be done outside of the loop is.
+    const auto shade = [&](int at, int column, int slope) {
+      const int down = ptr[at - ychange] - ptr[at - ychange2];
+      int l = (NUM_WATER_SHADES / 2) - (slope >> lightval);
+      if (static_cast<unsigned>(l) > NUM_WATER_SHADES - 1)
+        l = l < 0 ? 0 : NUM_WATER_SHADES - 1;
+      const unsigned texel = src_data[((y + (down >> 3)) & (PROC_SIZE - 1)) * PROC_SIZE +
+                                      ((column + (slope >> 3)) & (PROC_SIZE - 1))] & ~OPAQUE_FLAG;
+      return static_cast<uint16_t>(WaterProcTableHi[l][texel >> 8] + WaterProcTableLo[l][texel & 0xFF]);
+    };
+    const int16_t *row = ptr + offset;
+    uint16_t *to = dest_data + offset;
+    to[0] = shade(offset, 0, row[PROC_SIZE - 1] - row[1]);
+    int before = row[0], here = row[1];
+    for (x = 1; x < PROC_SIZE - 1; x++) {
+      const int after = row[x + 1];
+      to[x] = shade(offset + x, x, before - after);
+      before = here;
+      here = after;
+    }
+    to[x] = shade(offset + x, x, row[x - 1] - row[0]);
+    offset += PROC_SIZE;
+    continue;
+#endif
     for (x = 0; x < PROC_SIZE; x++, offset++) {
       if (x == PROC_SIZE - 1)
         dx = ptr[offset - 1] - ptr[offset - (PROC_SIZE - 1)];
@@ -1120,7 +1146,7 @@ void AddProcSineBlob(static_proc_element *proc, int handle) {
     for (cx = left; cx < right; cx++) {
       square = cy * cy + cx * cx;
       if (square < radsquare) {
-        dist = sqrt(square * length);
+        dist = sqrtf(square * length);
         int addval = (FixCos(dist % 65536) * (float)height);
         addval /= 8;
         dest_data[PROC_SIZE * (cy + y) + cx + x] += addval;

@@ -489,6 +489,8 @@ EnvAudio_Presets[N_ENVAUDIO_PRESETS] = {
 #ifdef __DREAMCAST__
 // One bit for each sound object, see BeginSoundFrame()
 static uint32_t Distant_loops[(MAX_SOUND_OBJECTS + 31) / 32];
+// Those which have been used and not been seen to be free since. Looking at all of them takes long, as each is somewhere else.
+static uint32_t Maybe_used[(MAX_SOUND_OBJECTS + 31) / 32];
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
@@ -707,8 +709,15 @@ void hlsSystem::BeginSoundFrame(bool f_in_game) {
 #endif
   for (i = 0, counter = 0; i < MAX_SOUND_OBJECTS; i++) {
 #ifdef __DREAMCAST__
-    if (((i / 32 + frame) & 7) && (Distant_loops[i / 32] >> (i & 31)) & 1)
+    const uint32_t check = Maybe_used[i / 32] & (((i / 32 + frame) & 7) ? ~Distant_loops[i / 32] : ~0u);
+    if (check == 0) {
+      i |= 31; // none of these 32
       continue;
+    }
+    if (!((check >> (i & 31)) & 1))
+      continue;
+    if (m_sound_objects[i].m_obj_type_flags == SIF_UNUSED)
+      Maybe_used[i / 32] &= ~(1u << (i & 31));
     constexpr uint32_t DISTANT_LOOP = SIF_TOO_FAR | SIF_LOOPING;
     if ((m_sound_objects[i].m_obj_type_flags & DISTANT_LOOP) == DISTANT_LOOP)
       Distant_loops[i / 32] |= 1u << (i & 31);
@@ -1166,6 +1175,7 @@ int hlsSystem::Play3dSound(int sound_index, pos_state *cur_pos, object *cur_obj,
 #ifdef __DREAMCAST__
   m_sound_objects.Reserve(i);
   Distant_loops[i / 32] &= ~(1u << (i & 31));
+  Maybe_used[i / 32] |= 1u << (i & 31);
 #endif
   // Set the current sound
   m_sound_objects[i].m_sound_index = sound_index;
@@ -1268,6 +1278,7 @@ int hlsSystem::Play2dSound(int sound_index, int priority, float volume, float pa
 #ifdef __DREAMCAST__
   m_sound_objects.Reserve(i);
   Distant_loops[i / 32] &= ~(1u << (i & 31));
+  Maybe_used[i / 32] |= 1u << (i & 31);
 #endif
   // Increment the total number of sounds played
   m_sounds_played++;
@@ -1331,6 +1342,7 @@ int hlsSystem::PlayStream(int unique_handle, void *data, int size, int stream_fo
 #ifdef __DREAMCAST__
   m_sound_objects.Reserve(i);
   Distant_loops[i / 32] &= ~(1u << (i & 31));
+  Maybe_used[i / 32] |= 1u << (i & 31);
 #endif
   // Increment the total number of sounds played
   m_sounds_played++;

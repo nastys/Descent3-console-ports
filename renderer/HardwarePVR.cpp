@@ -42,6 +42,7 @@
 #include <arch/timer.h>
 #include <arch/arch.h>
 #include <dc/pvr.h>
+#include <dc/sq.h>
 #include <dc/video.h>
 
 #include "3d.h"
@@ -298,6 +299,34 @@ bool WriteLevel(uint16_t *dest, int dw, int dh, const uint16_t *src, int sw, int
                 bool force_opaque) {
   const uint16_t alpha_mask = is_4444 ? 0xF000 : OPAQUE_FLAG;
   bool has_alpha = false;
+  if (dw == sw && dh == sh && std::min(dw, dh) >= 4 && !(reinterpret_cast<uintptr_t>(dest) & 31)) {
+    // The texels of a square block follow each other in video memory, so make one at a time here and send it in bursts.
+    // Writing each texel on its own to video memory takes far longer.
+    constexpr int BLOCK = 32;
+    alignas(32) static uint16_t block[BLOCK * BLOCK];
+    static uint16_t order[BLOCK];
+    if (!order[1]) {
+      for (int i = 0; i < BLOCK; i++)
+        order[i] = Spread(i);
+    }
+    const int size = std::min({dw, dh, BLOCK});
+    for (int top = 0; top < dh; top += size) {
+      for (int left = 0; left < dw; left += size) {
+        for (int y = 0; y < size; y++) {
+          const uint16_t *from = src + (top + y) * sw + left;
+          uint16_t *to = block + order[y];
+          for (int x = 0; x < size; x++) {
+            const uint16_t texel = ConvertTexel(from[x], is_4444, force_opaque);
+            has_alpha |= (texel & alpha_mask) != alpha_mask;
+            to[order[x] << 1] = texel;
+          }
+        }
+        sq_cpy(dest + TwiddledIndex(left, top, dw, dh), block, size * size * sizeof(uint16_t));
+      }
+    }
+    return has_alpha;
+  }
+
   const uint32_t *columns = TwiddledColumns(dw, dh);
   static uint16_t source_x[1024];
   for (int x = 0; x < dw; x++)
