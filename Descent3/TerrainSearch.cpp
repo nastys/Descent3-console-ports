@@ -219,6 +219,7 @@
 #include <cstdlib>
 
 #include "terrain.h"
+#include "mem.h"
 #include "3d.h"
 #include "log.h"
 #include "vecmat.h"
@@ -232,7 +233,7 @@
 
 static int EvaluateBlock(int x, int z, int lod);
 
-uint16_t TS_FrameCount = 0xFFFF;
+terrain_frame TS_FrameCount = static_cast<terrain_frame>(0xFFFF);
 
 static int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount);
 int GlobalTransCount = 0;
@@ -259,7 +260,7 @@ static vector TS_FVectorAdd, TS_RVectorAdd;
 static uint8_t Terrain_y_flags[256];
 static vector Terrain_y_cache[256];
 
-static uint16_t LOD_sort_bucket[MAX_TERRAIN_LOD][MAX_CELLS_TO_RENDER];
+static uint16_t LOD_sort_bucket[MAX_TERRAIN_LOD][MAX_CELLS_TO_RENDER] VM_BSS;
 static uint16_t LOD_sort_num[MAX_TERRAIN_LOD];
 
 // Variable to determine if we're in editor or game
@@ -420,8 +421,10 @@ int GetVisibleTerrain(vector *eye, matrix *view_orient) {
   // with the rendering code
   TS_FrameCount++;
 
-  if (TS_FrameCount == 0)
+  if (TS_FrameCount == 0) {
+    memset(Terrain_rotate_list, 0, TERRAIN_WIDTH * TERRAIN_DEPTH * sizeof(*Terrain_rotate_list));
     TS_FrameCount = 1;
+  }
 
   return cellcount;
 }

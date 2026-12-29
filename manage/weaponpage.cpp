@@ -1239,8 +1239,7 @@ int mng_FindSpecificWeaponPage(char *name, mngs_weapon_page *weaponpage, int off
     return 0;
   }
 
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_WEAPON, name, offset);
 
   // Read in the entire page file until we find the page we want
   while (!done) {

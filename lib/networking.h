@@ -215,7 +215,21 @@ static inline void INADDR_GET_SUN_SUNB(struct in_addr *st, uint8_t *s_b1, uint8_
 #define SOCKET int
 #define BOOL bool
 #define SOCKADDR_IN sockaddr_in
+#ifdef __DREAMCAST__
+// sockaddr has no room for an address here, but the engine copies and stores these by value
+typedef struct sockaddr_in SOCKADDR;
+inline int bind(int s, const SOCKADDR *a, socklen_t n) { return bind(s, reinterpret_cast<const sockaddr *>(a), n); }
+inline int connect(int s, const SOCKADDR *a, socklen_t n) { return connect(s, reinterpret_cast<const sockaddr *>(a), n); }
+inline int getsockname(int s, SOCKADDR *a, socklen_t *n) { return getsockname(s, reinterpret_cast<sockaddr *>(a), n); }
+inline ssize_t sendto(int s, const void *b, size_t len, int f, const SOCKADDR *a, socklen_t n) {
+  return sendto(s, b, len, f, reinterpret_cast<const sockaddr *>(a), n);
+}
+inline ssize_t recvfrom(int s, void *b, size_t len, int f, SOCKADDR *a, socklen_t *n) {
+  return recvfrom(s, b, len, f, reinterpret_cast<sockaddr *>(a), n);
+}
+#else
 #define SOCKADDR sockaddr
+#endif
 #define INVALID_SOCKET (-1)
 
 #ifdef TRUE
@@ -499,6 +513,11 @@ int nw_RegisterCallback(NetworkReceiveCallback nfp, uint8_t id);
 void nw_HandleUnreliableData(uint8_t *data, int len, network_address *from_addr);
 void nw_ReliableResend(void);
 int nw_CheckReliableSocket(int socknum);
+
+// The socket of a player at this machine. What is sent to it goes nowhere. While one of them is joining, it goes to the
+// function instead.
+constexpr int NW_LOCAL_PLAYER = 0x7FFFFFFF;
+extern void (*nw_Local_player_sends)(uint8_t *data, int length);
 
 struct tNetworkStatus {
   // TCP/IP Status lines

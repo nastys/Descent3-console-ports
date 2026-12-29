@@ -614,9 +614,29 @@
 #include "pserror.h"
 
 int Num_poly_models = 0;
+#ifdef __DREAMCAST__
+paged_array<poly_model, MAX_POLY_MODELS> Poly_models;
+#else
 poly_model Poly_models[MAX_POLY_MODELS];
+#endif
 
+#ifdef __DREAMCAST__
+g3Point *Robot_points = nullptr;
+static int Num_robot_points = 0;
+
+static void ReserveRobotPoints(int count) {
+  if (count <= Num_robot_points)
+    return;
+  mem_free(Robot_points);
+  Robot_points = mem_rmalloc<g3Point>(count);
+  if (!Robot_points)
+    Error("Out of memory");
+  memset(static_cast<void *>(Robot_points), 0, count * sizeof(g3Point));
+  Num_robot_points = count;
+}
+#else
 g3Point Robot_points[MAX_POLYGON_VECS];
+#endif
 
 vector Interp_pos_instance_vec = {0, 0, 0};
 vector Instance_vec_stack[MAX_SUBOBJECTS];
@@ -673,6 +693,24 @@ static void FreeAllModels();
 /// Given a model pointer and an array of floats that go from 0..1, calculate the interpolated
 /// position/angle of each corresponding subobject.
 static void SetModelAnglesAndPosTimed(poly_model *po, float *normalized_time, uint32_t subobj_flags);
+
+#ifdef __DREAMCAST__
+// The poses that some models have at the moment
+struct model_pose {
+  const poly_model *model;
+  float gametime;
+  uint32_t subobj_flags;
+  size_t size;
+  float times[MAX_SUBOBJECTS];
+};
+static model_pose Model_poses[16];
+#endif
+static void ForgetPoses() {
+#ifdef __DREAMCAST__
+  for (model_pose &pose : Model_poses)
+    pose.model = nullptr;
+#endif
+}
 static void BuildModelAngleMatrix(matrix *mat, angle ang, vector *axis);
 
 void WBClearInfo(poly_model *pm) { pm->num_wbs = 0; }
@@ -728,6 +766,9 @@ void FindWBSubobjects(poly_model *pm) {
 int AllocPolyModel() {
   for (int i = 0; i < MAX_POLY_MODELS; i++)
     if (Poly_models[i].used == 0) {
+#ifdef __DREAMCAST__
+      Poly_models.Reserve(i);
+#endif
       WBClearInfo(&Poly_models[i]);
       memset(&Poly_models[i], 0, sizeof(poly_model));
       Poly_models[i].used = 1;
@@ -741,6 +782,7 @@ int AllocPolyModel() {
 
 // Frees all the polymodel data, but doesn't free the actual polymodel itself
 void FreePolymodelData(int i) {
+  ForgetPoses();
   int t;
 
   for (t = 0; t < Poly_models[i].n_models; t++) {
@@ -974,6 +1016,42 @@ int ReloadModelTextures(int modelnum) {
   cfclose(infile);
   return 1;
 }
+
+#ifdef __DREAMCAST__
+void packed_rotation::operator=(const matrix &m) {
+  const auto &a = m.a2d;
+  // The largest of the four parts of the quaternion gives the most precise result. This is four times its square.
+  const float sizes[4] = {1 + a[0][0] + a[1][1] + a[2][2], 1 + a[0][0] - a[1][1] - a[2][2],
+                          1 - a[0][0] + a[1][1] - a[2][2], 1 - a[0][0] - a[1][1] + a[2][2]};
+  const int largest = std::max_element(sizes, sizes + 4) - sizes;
+  float p[4];
+  switch (largest) {
+  case 0:
+    p[0] = sizes[0], p[1] = a[2][1] - a[1][2], p[2] = a[0][2] - a[2][0], p[3] = a[1][0] - a[0][1];
+    break;
+  case 1:
+    p[0] = a[2][1] - a[1][2], p[1] = sizes[1], p[2] = a[0][1] + a[1][0], p[3] = a[0][2] + a[2][0];
+    break;
+  case 2:
+    p[0] = a[0][2] - a[2][0], p[1] = a[0][1] + a[1][0], p[2] = sizes[2], p[3] = a[1][2] + a[2][1];
+    break;
+  default:
+    p[0] = a[1][0] - a[0][1], p[1] = a[0][2] + a[2][0], p[2] = a[1][2] + a[2][1], p[3] = sizes[3];
+  }
+  const float scale = 32767 / std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2] + p[3] * p[3]);
+  for (int i = 0; i < 4; i++)
+    q[i] = static_cast<int16_t>(std::lround(p[i] * scale));
+}
+
+packed_rotation::operator matrix() const {
+  const float w = q[0], x = q[1], y = q[2], z = q[3], s = 2 / (w * w + x * x + y * y + z * z);
+  matrix m;
+  m.a2d[0][0] = 1 - s * (y * y + z * z), m.a2d[0][1] = s * (x * y - w * z), m.a2d[0][2] = s * (x * z + w * y);
+  m.a2d[1][0] = s * (x * y + w * z), m.a2d[1][1] = 1 - s * (x * x + z * z), m.a2d[1][2] = s * (y * z - w * x);
+  m.a2d[2][0] = s * (x * z - w * y), m.a2d[2][1] = s * (y * z + w * x), m.a2d[2][2] = 1 - s * (x * x + y * y);
+  return m;
+}
+#endif
 
 void BuildModelAngleMatrix(matrix *mat, angle ang, vector *axis) {
   scalar x, y, z;
@@ -1417,10 +1495,17 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
 
       int nverts = cf_ReadInt(infile);
       ASSERT(nverts < MAX_POLYGON_VECS);
+#ifdef __DREAMCAST__
+      ReserveRobotPoints(nverts);
+#endif
 
       if (nverts) {
         pm->submodel[n].verts = mem_rmalloc<vector>(nverts);
+#ifdef __DREAMCAST__
+        pm->submodel[n].vertnorms = mem_rmalloc<packed_normal>(nverts);
+#else
         pm->submodel[n].vertnorms = mem_rmalloc<vector>(nverts);
+#endif
         pm->submodel[n].alpha = mem_rmalloc<float>(nverts);
         ASSERT(pm->submodel[n].verts);
         ASSERT(pm->submodel[n].vertnorms);
@@ -1455,28 +1540,47 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
         if (pm->submodel[n].verts[i].z() < pm->submodel[n].min.z())
           pm->submodel[n].min.z() = pm->submodel[n].verts[i].z();
       }
-      for (i = 0; i < nverts; i++)
-        ReadModelVector(&pm->submodel[n].vertnorms[i], infile);
+      for (i = 0; i < nverts; i++) {
+        vector normal;
+        ReadModelVector(&normal, infile);
+        pm->submodel[n].vertnorms[i] = normal;
+      }
 
       // Read alpha per vertex
+      bool opaque = true;
       if (version_major >= 23) {
         for (i = 0; i < nverts; i++) {
           pm->submodel[n].alpha[i] = cf_ReadFloat(infile);
-          if (pm->submodel[n].alpha[i] < .99)
+          if (pm->submodel[n].alpha[i] < .99) {
             pm->flags |= PMF_ALPHA;
+            opaque = false;
+          }
         }
       } else {
         for (i = 0; i < nverts; i++)
           pm->submodel[n].alpha[i] = 1.0;
       }
+#ifdef __DREAMCAST__
+      // Most models are opaque: no alpha means 1.0 everywhere
+      if (opaque && pm->submodel[n].alpha) {
+        mem_free(pm->submodel[n].alpha);
+        pm->submodel[n].alpha = nullptr;
+      }
+#endif
 
       int nfaces = cf_ReadInt(infile);
       pm->submodel[n].num_faces = nfaces;
 
       if (nfaces) {
         pm->submodel[n].faces = mem_rmalloc<polyface>(nfaces);
+#ifdef __DREAMCAST__
+        // See GetFaceBounds()
+        pm->submodel[n].face_min = nullptr;
+        pm->submodel[n].face_max = nullptr;
+#else
         pm->submodel[n].face_min = mem_rmalloc<vector>(nfaces);
         pm->submodel[n].face_max = mem_rmalloc<vector>(nfaces);
+#endif
         ASSERT(pm->submodel[n].faces);
       } else {
         pm->submodel[n].faces = nullptr;
@@ -1508,7 +1612,13 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
         ASSERT(num_verts < 100);
         ASSERT(num_verts > 0);
         start_index[i] = current_count;
+#ifdef __DREAMCAST__
+        // Texture coordinates and the vertices behind them, in units of int16_t
+        start_index[i] = current_count + num_verts * 2;
+        current_count += num_verts * 3 + (num_verts & 1);
+#else
         current_count += num_verts;
+#endif
 
         // Skip the rest
         if (cf_ReadInt(infile))
@@ -1527,11 +1637,16 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
         sm->vertnum_memory = mem_rmalloc<int16_t>(current_count);
         ASSERT(sm->vertnum_memory);
 
+#ifdef __DREAMCAST__
+        sm->u_memory = nullptr;
+        sm->v_memory = nullptr;
+#else
         sm->u_memory = mem_rmalloc<float>(current_count);
         ASSERT(sm->u_memory);
 
         sm->v_memory = mem_rmalloc<float>(current_count);
         ASSERT(sm->v_memory);
+#endif
       } else {
         sm->vertnum_memory = nullptr;
         sm->u_memory = nullptr;
@@ -1541,8 +1656,10 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
       // Now go through and set up our fake pointers
       for (i = 0; i < nfaces; i++) {
         sm->faces[i].vertnums = &sm->vertnum_memory[start_index[i]];
+#ifndef __DREAMCAST__
         sm->faces[i].u = &sm->u_memory[start_index[i]];
         sm->faces[i].v = &sm->v_memory[start_index[i]];
+#endif
       }
 
       // Reset our file pointer and free the temp memory
@@ -1552,7 +1669,9 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
         mem_free(start_index);
 
       for (i = 0; i < nfaces; i++) {
-        ReadModelVector(&pm->submodel[n].faces[i].normal, infile);
+        vector normal;
+        ReadModelVector(&normal, infile);
+        pm->submodel[n].faces[i].normal = normal;
 
         int num_verts = cf_ReadInt(infile);
         pm->submodel[n].faces[i].nverts = num_verts;
@@ -1572,15 +1691,24 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
 
         for (t = 0; t < pm->submodel[n].faces[i].nverts; t++) {
           int val;
+#ifndef __DREAMCAST__
           vector *min_ptr = &pm->submodel[n].face_min[i];
           vector *max_ptr = &pm->submodel[n].face_max[i];
           vector *v_ptr;
+#endif
 
           val = cf_ReadInt(infile);
           pm->submodel[n].faces[i].vertnums[t] = val;
+#ifdef __DREAMCAST__
+          const float u = cf_ReadFloat(infile);
+          const float v = cf_ReadFloat(infile);
+          pm->submodel[n].faces[i].SetTexture(t, u, v);
+#else
           pm->submodel[n].faces[i].u[t] = cf_ReadFloat(infile);
           pm->submodel[n].faces[i].v[t] = cf_ReadFloat(infile);
+#endif
 
+#ifndef __DREAMCAST__
           v_ptr = &pm->submodel[n].verts[pm->submodel[n].faces[i].vertnums[t]];
 
           if (t == 0) {
@@ -1601,6 +1729,7 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
             else if (v_ptr->z() > max_ptr->z())
               max_ptr->z() = v_ptr->z();
           }
+#endif
         }
 
         // Do lightmap res computation
@@ -1804,7 +1933,11 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
 
         pm->submodel[i].keyframe_axis = mem_rmalloc<vector>(pm->submodel[i].num_key_angles + 1);
         pm->submodel[i].keyframe_angles = (int *)mem_malloc((pm->submodel[i].num_key_angles + 1) * sizeof(int));
+#ifdef __DREAMCAST__
+        pm->submodel[i].keyframe_matrix = mem_rmalloc<packed_rotation>(pm->submodel[i].num_key_angles + 1);
+#else
         pm->submodel[i].keyframe_matrix = mem_rmalloc<matrix>(pm->submodel[i].num_key_angles + 1);
+#endif
         if (timed) {
           pm->submodel[i].rot_start_time = (int *)mem_malloc((pm->submodel[i].num_key_angles + 1) * sizeof(int));
           ASSERT(pm->submodel[i].rot_start_time != nullptr);
@@ -1939,6 +2072,15 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
       base_matrix = dest_matrix;
       sm->keyframe_matrix[newt] = base_matrix;
     }
+#ifdef __DREAMCAST__
+    // From now on, only the first two are used
+    if (sm->num_key_angles > 1)
+      sm->keyframe_axis = static_cast<vector *>(mem_realloc(sm->keyframe_axis, 2 * sizeof(vector)));
+    if (sm->keyframe_angles) {
+      mem_free(sm->keyframe_angles);
+      sm->keyframe_angles = nullptr;
+    }
+#endif
 
     // Build children
     parent = pm->submodel[i].parent;
@@ -2044,7 +2186,7 @@ int ReadNewModelFile(int polynum, CFILE *infile) {
   if (pm->n_models > MAX_SUBOBJECTS) {
     LOG_ERROR.printf("This model has more than the max number of subobjects! (%d)", MAX_SUBOBJECTS);
     Int3();
-    FreePolyModel(pm - Poly_models);
+    FreePolyModel(TableIndex(Poly_models, pm));
     return 0;
   }
 
@@ -2227,8 +2369,9 @@ std::filesystem::path ChangePolyModelName(const std::filesystem::path &src) {
 // Searches thru all polymodels for a specific name, returns -1 if not found
 // or index of polymodel with name
 int FindPolyModelName(const std::filesystem::path &name) {
+  const std::string name_string = name.string();
   for (int i = 0; i < MAX_POLY_MODELS; i++) {
-    if (Poly_models[i].used && !stricmp(Poly_models[i].name, PATH_TO_CSTR(name))) {
+    if (Poly_models[i].used && SameName(Poly_models[i].name, name_string.c_str())) {
       return i;
     }
   }
@@ -2444,13 +2587,14 @@ void SetModelAngles(poly_model *po, const float *normalized_angles) {
         // If we're already at the high point of the interpolation then just
         // stuff some values
         if (cur_state == po->num_key_angles - 1) {
-          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &po->submodel[i].keyframe_matrix[po->num_key_angles - 1]);
+          dest_matrix = po->submodel[i].keyframe_matrix[po->num_key_angles - 1];
+          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &dest_matrix);
           continue;
         }
 
-        dest_matrix = po->submodel[i].keyframe_matrix[cur_state] +
-                      ((po->submodel[i].keyframe_matrix[cur_state + 1] - po->submodel[i].keyframe_matrix[cur_state]) *
-                       normal_state_time);
+        const matrix from = po->submodel[i].keyframe_matrix[cur_state];
+        const matrix to = po->submodel[i].keyframe_matrix[cur_state + 1];
+        dest_matrix = from + ((to - from) * normal_state_time);
 
         vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &dest_matrix);
         // po->submodel[i].mod_matrix=dest_matrix;
@@ -2638,8 +2782,10 @@ void SetModelAnglesAndPosTimed(poly_model *po, float *normalized_time, uint32_t 
           continue;
         }
 
+        matrix dest_matrix;
         if (normalized_time[i] == 1.0) {
-          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &po->submodel[i].keyframe_matrix[sm->num_key_angles - 1]);
+          dest_matrix = po->submodel[i].keyframe_matrix[sm->num_key_angles - 1];
+          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &dest_matrix);
           continue;
         }
 
@@ -2652,7 +2798,8 @@ void SetModelAnglesAndPosTimed(poly_model *po, float *normalized_time, uint32_t 
         ASSERT(current_frame >= 0 && current_frame <= sm->num_key_angles - 1);
 
         if (current_frame == sm->num_key_angles - 1) {
-          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &po->submodel[i].keyframe_matrix[sm->num_key_angles - 1]);
+          dest_matrix = po->submodel[i].keyframe_matrix[sm->num_key_angles - 1];
+          vm_ExtractAnglesFromMatrix(&po->submodel[i].angs, &dest_matrix);
           continue;
         } else {
           int ticks_between_frames = sm->rot_start_time[current_frame + 1] - sm->rot_start_time[current_frame];
@@ -2661,9 +2808,9 @@ void SetModelAnglesAndPosTimed(poly_model *po, float *normalized_time, uint32_t 
 
           // Now do a parametric adjustment on the angles
 
-          matrix dest_matrix =
-              sm->keyframe_matrix[current_frame] +
-              ((sm->keyframe_matrix[current_frame + 1] - sm->keyframe_matrix[current_frame]) * normal_state_time);
+          const matrix from = sm->keyframe_matrix[current_frame];
+          const matrix to = sm->keyframe_matrix[current_frame + 1];
+          dest_matrix = from + ((to - from) * normal_state_time);
 
           vm_ExtractAnglesFromMatrix(&sm->angs, &dest_matrix);
         }
@@ -2711,6 +2858,20 @@ void SetModelAnglesAndPosTimed(poly_model *po, float *normalized_time, uint32_t 
 // Sets the position and rotation of a polymodel.  Used for rendering and collision detection
 void SetModelAnglesAndPos(poly_model *po, float *normalized_time, uint32_t subobj_flags) {
   ASSERT(!(po->flags & PMF_NOT_RESIDENT));
+
+#ifdef __DREAMCAST__
+  // Every spark near a door asks for the same pose of the door again
+  model_pose &pose = Model_poses[TableIndex(Poly_models, po) % std::size(Model_poses)];
+  const size_t size = normalized_time ? std::min(po->n_models, MAX_SUBOBJECTS) * sizeof(float) : 0;
+  if (pose.model == po && pose.gametime == Gametime && pose.subobj_flags == subobj_flags && pose.size == size &&
+      memcmp(pose.times, normalized_time, size) == 0)
+    return;
+  pose.model = po;
+  pose.gametime = Gametime;
+  pose.subobj_flags = subobj_flags;
+  pose.size = size;
+  memcpy(pose.times, normalized_time, size);
+#endif
 
   if (po->flags & PMF_TIMED) {
     SetModelAnglesAndPosTimed(po, normalized_time, subobj_flags);
@@ -2863,6 +3024,7 @@ void DrawPolygonModel(vector *pos, matrix *orient, int model_num, float *normali
           vector save_offset = po->submodel[i].offset;
           vm_MakeZero(&po->submodel[i].offset);
           vm_MakeZero(&po->submodel[i].mod_pos);
+          ForgetPoses();
           memset(&po->submodel[i].angs, 0, sizeof(angvec));
           ofs *= -1;
 
@@ -2940,6 +3102,7 @@ void DrawPolygonModel(vector *pos, matrix *orient, int model_num, float *normali
           vector save_offset = po->submodel[i].offset;
           vm_MakeZero(&po->submodel[i].offset);
           vm_MakeZero(&po->submodel[i].mod_pos);
+          ForgetPoses();
           memset(&po->submodel[i].angs, 0, sizeof(angvec));
           ofs *= -1;
 
@@ -3009,6 +3172,7 @@ void DrawPolygonModel(vector *pos, matrix *orient, int model_num, float *normali
           vector save_offset = po->submodel[i].offset;
           vm_MakeZero(&po->submodel[i].offset);
           vm_MakeZero(&po->submodel[i].mod_pos);
+          ForgetPoses();
           memset(&po->submodel[i].angs, 0, sizeof(angvec));
           ofs *= -1;
 
@@ -3039,10 +3203,12 @@ void FreeAllModels() {
 
 // Inits our models array and loads our ship pof
 int InitModels() {
+#ifndef __DREAMCAST__
   for (auto &Poly_model : Poly_models) {
     memset(&Poly_model, 0, sizeof(poly_model));
     Poly_model.used = 0;
   }
+#endif
 
   atexit(FreeAllModels);
 

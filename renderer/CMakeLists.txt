@@ -29,10 +29,17 @@ set(CPPS
   HardwareTransforms.cpp
 )
 
+if(DREAMCAST)
+  list(REMOVE_ITEM HEADERS dyna_gl.h ShaderProgram.h ${SHADERS_H})
+  list(REMOVE_ITEM CPPS HardwareOpenGL.cpp)
+  list(APPEND CPPS HardwarePVR.cpp)
+  include_directories(../dreamcast)
+endif()
+
 add_library(renderer STATIC ${HEADERS} ${CPPS})
 target_include_directories(renderer PRIVATE ${GENERATED_HEADERS} ${SDL3_INCLUDE_DIRS})
 target_link_libraries(renderer PRIVATE
-  glm::glm
+  $<$<NOT:$<BOOL:${DREAMCAST}>>:glm::glm>
   SDL3::SDL3
   bitmap
   ddebug

@@ -1134,6 +1134,7 @@
 #include <cstdlib>
 #include <cstring> // for memset
 
+#include "split_screen.h"
 #include "object.h"
 
 #include "pserror.h"
@@ -1200,9 +1201,13 @@ static int16_t free_obj_list[MAX_OBJECTS];
 
 // info on the various types of objects
 
+#ifdef __DREAMCAST__
+paged_array<object, MAX_OBJECTS, 4, InitUnusedObject> Objects;
+#else
 object Objects[MAX_OBJECTS];
+#endif
 
-tPosHistory Object_position_samples[MAX_OBJECT_POS_HISTORY];
+tPosHistory Object_position_samples[MAX_OBJECT_POS_HISTORY] VM_BSS;
 uint8_t Object_position_head;
 int16_t Object_map_position_history[MAX_OBJECTS];
 int16_t Object_map_position_free_slots[MAX_OBJECT_POS_HISTORY];
@@ -1384,6 +1389,19 @@ void BigObjRemove(int objnum) {
   ASSERT(Num_big_objects >= 0);
 }
 
+void ObjReserve(int objnum) {
+#ifdef __DREAMCAST__
+  if (Objects.Reserved(objnum))
+    return;
+  Objects.Reserve(objnum);
+  // The others are in the same page
+  for (int i = objnum; i >= 0 && Objects.Reserved(i) && Objects[i].handle == 0; i--)
+    Objects[i].handle = i;
+  for (int i = objnum + 1; i < MAX_OBJECTS && Objects.Reserved(i) && Objects[i].handle == 0; i++)
+    Objects[i].handle = i;
+#endif
+}
+
 // Resets the object list: sets all objects to unused, intializes handles, & sets roomnums to -1
 // Called by the editor to init a new level.
 void ResetObjectList() {
@@ -1391,6 +1409,10 @@ void ResetObjectList() {
 
   // Init data for each object
   for (i = 0; i < MAX_OBJECTS; i++) {
+#ifdef __DREAMCAST__
+    if (!Objects.Reserved(i))
+      continue; // ObjReserve() does this
+#endif
     Objects[i].handle = i;
     Objects[i].type = OBJ_NONE;
     Objects[i].roomnum = -1;
@@ -1426,6 +1448,29 @@ void InitObjects() {
   atexit(FreeAllObjects);
 }
 
+#ifdef __DREAMCAST__
+object_summary Object_summaries[MAX_OBJECTS] VM_BSS;
+
+void ObjUpdateSummary(int objnum) {
+  const object &obj = Objects[objnum];
+  Object_summaries[objnum] = {{obj.min_xyz.x(), obj.min_xyz.y(), obj.min_xyz.z()},
+                              {obj.max_xyz.x(), obj.max_xyz.y(), obj.max_xyz.z()},
+                              static_cast<int16_t>(obj.next)};
+}
+
+static bool Any_dead_objects = true; // whether ObjDeleteDead() has something to do
+
+void ObjUpdateAllSummaries() {
+  Any_dead_objects = true; // there may be some in a saved game
+  for (int i = 0; i < MAX_OBJECTS; i++)
+    ObjUpdateSummary(i);
+}
+
+static void SetNext(int objnum, int next) { Objects[objnum].next = Object_summaries[objnum].next = next; }
+#else
+static void SetNext(int objnum, int next) { Objects[objnum].next = next; }
+#endif
+
 // link the object into the list for its room
 void ObjLink(int objnum, int roomnum) {
   object *obj = &Objects[objnum];
@@ -1444,7 +1489,7 @@ void ObjLink(int objnum, int roomnum) {
   if (ROOMNUM_OUTSIDE(roomnum)) {
     int cellnum = CELLNUM(roomnum);
 
-    obj->next = Terrain_seg[cellnum].objects;
+    SetNext(objnum, Terrain_seg[cellnum].objects);
     Terrain_seg[cellnum].objects = objnum;
 
     ASSERT(obj->next != objnum);
@@ -1452,7 +1497,7 @@ void ObjLink(int objnum, int roomnum) {
     ASSERT(roomnum >= 0 && roomnum <= Highest_room_index);
     ASSERT(!(Rooms[roomnum].flags & RF_EXTERNAL));
 
-    obj->next = Rooms[roomnum].objects;
+    SetNext(objnum, Rooms[roomnum].objects);
     Rooms[roomnum].objects = objnum;
     ASSERT(obj->next != objnum);
   }
@@ -1464,7 +1509,7 @@ void ObjLink(int objnum, int roomnum) {
 
   ASSERT(Objects[0].next != 0);
   if (Objects[0].next == 0)
-    Objects[0].next = -1;
+    SetNext(0, -1);
 
   ASSERT(Objects[0].prev != 0);
   if (Objects[0].prev == 0)
@@ -1493,7 +1538,7 @@ void ObjUnlink(int objnum) {
     if (obj->prev == -1)
       seg->objects = obj->next;
     else
-      Objects[obj->prev].next = obj->next;
+      SetNext(obj->prev, obj->next);
 
     if (obj->next != -1)
       Objects[obj->next].prev = obj->prev;
@@ -1503,7 +1548,7 @@ void ObjUnlink(int objnum) {
     if (obj->prev == -1)
       rp->objects = obj->next;
     else
-      Objects[obj->prev].next = obj->next;
+      SetNext(obj->prev, obj->next);
 
     if (obj->next != -1)
       Objects[obj->next].prev = obj->prev;
@@ -1618,6 +1663,7 @@ int ObjAllocate(void) {
   }
 
   objnum = free_obj_list[Num_objects++];
+  ObjReserve(objnum);
 
   if (objnum > Highest_object_index) {
     Highest_object_index = objnum;
@@ -1668,11 +1714,169 @@ void ObjSetAABB(object *obj) {
 
     obj->max_xyz = obj->pos + object_rad;
   }
+#ifdef __DREAMCAST__
+  ObjUpdateSummary(OBJNUM(obj));
+#endif
 }
 
 //-----------------------------------------------------------------------------
 // initialize a new object.  adds to the list for the given room
 // returns the object number
+#ifdef __DREAMCAST__
+// In the largest levels, most of over a thousand objects and hundreds of robots wait somewhere far from the player. Looking
+// at each of them in every frame uses more memory than there is, so that most of it would have to be compressed and
+// decompressed all the time. If there is that little, those with nothing to do are asleep for up to 7 frames, and get the
+// time of all of these at once. Far from the player it is up to 63 frames, and those that move are asleep too. Those which
+// share a page of memory wake up together.
+static uint8_t Sleep_frames[MAX_OBJECTS]; // how many are left
+static float Slept_time[MAX_OBJECTS];
+static bool Moves_asleep[MAX_OBJECTS]; // whether it was moving when it went to sleep
+struct sleep_sphere {
+  vector pos;
+  float radius;
+};
+static sleep_sphere Sleep_spheres[MAX_OBJECTS] VM_BSS; // which contain the objects that are asleep
+constexpr int SLEEP_CYCLE = 8;
+constexpr int LONG_SLEEP_CYCLE = 64;
+constexpr int NAP_CYCLE = 4; // of robots that do something, but can't be seen
+constexpr float LONG_SLEEP_DISTANCE = 500.0f, NAP_DISTANCE = 150.0f;
+constexpr float MAX_SLEPT_TIME = 1.0f; // robots would do odd things if too much time passed at once
+constexpr uint32_t MIN_RESIDENT_WITHOUT_SLEEP = 8000; // KB
+
+void ObjWake(const object *obj) { Sleep_frames[obj->handle & HANDLE_OBJNUM_MASK] = 0; }
+
+// Of each object's name, or 0 if it has none, so that looking for a name doesn't use the memory of all objects
+static uint16_t Name_hashes[MAX_OBJECTS];
+
+static uint16_t NameHash(const char *name) {
+  uint32_t hash = 0;
+  for (; *name; name++)
+    hash = hash * 31 + tolower(static_cast<unsigned char>(*name));
+  return (hash ^ hash >> 16) | 1;
+}
+
+static uint32_t Name_changes = 1; // how many there were
+
+void ObjNameChanged(const object *obj) {
+  Name_hashes[OBJNUM(obj)] = obj->name ? NameHash(obj->name) : 0;
+  Name_changes++;
+}
+
+int ObjFindName(const char *name, int type) {
+  // Scripts look for the same few objects in each frame, some of which don't exist anymore. So this remembers where one
+  // was, and which hashes no object has.
+  static struct {
+    uint32_t changes; // when no object had this hash
+    uint16_t hash, last;
+  } known[64];
+
+  const uint16_t hash = NameHash(name);
+  auto &k = known[(hash >> 1) % std::size(known)];
+  if (k.hash == hash && k.changes == Name_changes)
+    return -1;
+  auto matches = [&](int i) {
+    return Name_hashes[i] == hash && Objects[i].type != OBJ_NONE && (type < 0 || Objects[i].type == type) &&
+           Objects[i].name && !stricmp(name, Objects[i].name);
+  };
+  if (k.hash == hash && matches(k.last))
+    return k.last;
+  bool has_hash = false;
+  for (int i = 0; i < MAX_OBJECTS; i++) {
+    if (Name_hashes[i] != hash)
+      continue;
+    has_hash = true;
+    if (matches(i)) {
+      k = {0, hash, static_cast<uint16_t>(i)};
+      return i;
+    }
+  }
+  if (!has_hash)
+    k = {Name_changes, hash, 0};
+  return -1;
+}
+
+static void ObjSleep(const object *obj, int objnum, int cycle) {
+  // Until the turn of its block of the table, which is not the next frame
+  Sleep_frames[objnum] = ((objnum / 16 - FrameCount - 1) & (cycle - 1)) + 1;
+  Moves_asleep[objnum] = (obj->movement_type == MT_PHYSICS || obj->movement_type == MT_WALKING) &&
+                         obj->mtype.phys_info.velocity != vector{};
+  float radius = obj->size + obj->wall_sphere_offset.mag();
+  if (obj->flags & OF_POLYGON_OBJECT)
+    radius += Poly_models[obj->rtype.pobj_info.model_num].wall_size;
+  Sleep_spheres[objnum] = {obj->pos, radius};
+}
+
+bool ObjSleepsFartherThan(int objnum, const vector &pos, float dist) {
+  if (Sleep_frames[objnum] == 0)
+    return false;
+  const vector d = Sleep_spheres[objnum].pos - pos;
+  const float min_dist = dist * 1.2f + Sleep_spheres[objnum].radius; // vm_VectorDistanceQuick() isn't exact
+  return d.x() * d.x() + d.y() * d.y() + d.z() * d.z() > min_dist * min_dist;
+}
+
+static float DistanceSquared(const vector &a, const vector &b) {
+  const vector d = a - b;
+  return d.x() * d.x() + d.y() * d.y() + d.z() * d.z();
+}
+
+// Every how many frames an object has to be looked at. rendered is whether it was drawn in the last frame.
+static int ObjSleepCycle(const object *obj, bool rendered) {
+  switch (obj->type) {
+  case OBJ_ROBOT:
+  case OBJ_BUILDING:
+  case OBJ_CLUTTER:
+  case OBJ_POWERUP:
+  case OBJ_DOOR:
+  case OBJ_ROOM:
+  case OBJ_SOUNDSOURCE:
+  case OBJ_CAMERA: // Mercenary's levels have hundreds of them for cutscenes
+  case OBJ_LIGHT:
+  case OBJ_MARKER:
+  case OBJ_WAYPOINT:
+    break;
+  default:
+    return 1;
+  }
+  // These effects only matter when it is drawn
+  constexpr uint32_t LOOKS = EF_VOLUME_LIT | EF_COLORED | EF_SPECULAR | EF_BUMPMAPPED | EF_NEGATIVE_LIGHT;
+  if (rendered || obj == Viewer_object || (obj->flags & (OF_DEAD | OF_DYING | OF_DESTROYED | OF_USES_LIFELEFT | OF_ATTACHED)) ||
+      obj->weapon_fire_flags || (obj->effect_info && (obj->effect_info->type_flags & ~LOOKS)))
+    return 1;
+  const bool far_away =
+      DistanceSquared(obj->pos, Viewer_object->pos) > LONG_SLEEP_DISTANCE * LONG_SLEEP_DISTANCE;
+  // Each robot that is awake takes about 12 KB. Those which can't be seen may do several frames' worth at once.
+  int nap = 1;
+  if (obj->type == OBJ_ROBOT && far_away)
+    nap = SLEEP_CYCLE;
+  else if (obj->type == OBJ_ROBOT && DistanceSquared(obj->pos, Viewer_object->pos) > NAP_DISTANCE * NAP_DISTANCE)
+    nap = NAP_CYCLE;
+  int cycle = far_away ? LONG_SLEEP_CYCLE : SLEEP_CYCLE;
+  if (obj->movement_type == MT_PHYSICS || obj->movement_type == MT_WALKING) {
+    if (obj->mtype.phys_info.velocity != vector{} || obj->mtype.phys_info.rotvel != vector{}) {
+      if (!far_away)
+        return nap;
+      cycle = SLEEP_CYCLE;
+    }
+  } else if (obj->movement_type != MT_NONE) {
+    return 1;
+  }
+  if (obj->control_type == CT_AI) {
+    const ai_frame *ai = obj->ai_info;
+    if (ai->awareness > AWARE_NONE || (ai->flags & (AIF_PERSISTANT | AIF_FORCE_AWARENESS)))
+      return nap;
+  } else if (obj->control_type != CT_NONE && obj->control_type != CT_POWERUP && obj->control_type != CT_SOUNDSOURCE) {
+    return 1;
+  }
+  if (far_away)
+    return cycle;
+  // Its light may be seen from other rooms
+  const light_info *light = obj->lighting_info;
+  if (!light && IS_GENERIC(obj->type))
+    light = &Object_info[obj->id].lighting_info;
+  return !light || light->light_distance <= 0.0f ? cycle : 1;
+}
+#endif
+
 int ObjCreate(uint8_t type, uint16_t id, int roomnum, vector *pos, const matrix *orient, int parent_handle) {
   int objnum;
   object *obj;
@@ -1694,6 +1898,10 @@ int ObjCreate(uint8_t type, uint16_t id, int roomnum, vector *pos, const matrix 
   objnum = ObjAllocate();
   if (objnum == -1) // no free objects
     return -1;
+#ifdef __DREAMCAST__
+  Sleep_frames[objnum] = 0;
+  Slept_time[objnum] = 0.0f;
+#endif
   obj = &Objects[objnum];
 
   // Make sure the object is ok
@@ -1952,7 +2160,7 @@ void ObjDelete(int objnum) {
 
   if (obj->ai_info != nullptr) {
     AIDestroyObj(obj);
-    mem_free(obj->ai_info);
+    AIFreeFrame(obj->ai_info);
     obj->ai_info = nullptr;
   }
 
@@ -1969,6 +2177,9 @@ void ObjDelete(int objnum) {
   if (obj->name) {
     mem_free(obj->name);
     obj->name = nullptr;
+#ifdef __DREAMCAST__
+    ObjNameChanged(obj);
+#endif
   }
 
   if (obj->lighting_info) {
@@ -1998,10 +2209,22 @@ void ObjDeleteDead() {
   int i;
   object *objp;
 
-  // Move all objects
-  objp = Objects;
+#ifdef __DREAMCAST__
+  // Looking at each object would load many pages
+  if (!Any_dead_objects) {
+    VisEffectDeleteDead();
+    return;
+  }
+  Any_dead_objects = false;
+#endif
 
+  // Move all objects
   for (i = 0; i <= Highest_object_index; i++) {
+#ifdef __DREAMCAST__
+    if (Sleep_frames[i] > 0)
+      continue; // SetObjectDeadFlag() wakes them
+#endif
+    objp = &Objects[i];
     if ((objp->type != OBJ_NONE) && (objp->flags & OF_DEAD)) {
       if (objp->flags & OF_INFORM_DESTROY_TO_LG) {
         Level_goals.Inform(LIT_OBJECT, LGF_COMP_DESTROY, objp->handle);
@@ -2079,7 +2302,6 @@ void ObjDeleteDead() {
         ObjDelete(i);
       }
     }
-    objp++;
   }
 
   // Delete our visual effects
@@ -2231,8 +2453,15 @@ void CheckRearView(int down_count, bool down_state) {
 
 #define LEAVE_TIME (1.0 / 16) // How long until we decide key is down
 
+#ifdef __DREAMCAST__
+  static bool leave_modes[2];
+  static float entry_times[2];
+  bool &leave_mode = leave_modes[PlayingAsSecond()];
+  float &entry_time = entry_times[PlayingAsSecond()];
+#else
   static bool leave_mode;
   static float entry_time;
+#endif
 
   if (down_count) { // key/button has gone down
 
@@ -2613,6 +2842,7 @@ extern int DoAI;
 //--------------------------------------------------------------------
 // Process an object for the current frame
 void ObjDoFrame(object *obj) {
+  AsPlayer as(obj);
   float save_frametime = Frametime;
 
   ASSERT(obj->type != OBJ_NONE);
@@ -2963,11 +3193,42 @@ void ObjDoFrameAll() {
 
   Physics_NumLinked = 0;
 
+#ifdef __DREAMCAST__
+  const float frame_time = Frametime;
+  const bool may_sleep =
+      VM_ResidentKB() < MIN_RESIDENT_WITHOUT_SLEEP && !(Game_mode & GM_MULTI) && Demo_flags != DF_PLAYBACK;
+#endif
+
   // Process each object
-  for (i = 0, objp = Objects; i <= Highest_object_index; i++, objp++) {
+  for (i = 0; i <= Highest_object_index; i++) {
+#ifdef __DREAMCAST__
+    if (Sleep_frames[i] > SLEEP_CYCLE &&
+        DistanceSquared(Sleep_spheres[i].pos, Viewer_object->pos) < LONG_SLEEP_DISTANCE * LONG_SLEEP_DISTANCE)
+      Sleep_frames[i] = 0; // the player has come closer
+    if (Sleep_frames[i] > 0) {
+      Sleep_frames[i]--;
+      Slept_time[i] += Frametime;
+      continue;
+    }
+#endif
+    objp = &Objects[i];
     if ((objp->type != OBJ_NONE) && (!(objp->flags & OF_DEAD))) {
       RTP_STARTINCTIME(obj_do_frm);
+#ifdef __DREAMCAST__
+      // If something has pushed it in the meantime, that wasn't at the start
+      if ((objp->movement_type != MT_PHYSICS && objp->movement_type != MT_WALKING) || Moves_asleep[i] ||
+          objp->mtype.phys_info.velocity == vector{})
+        Frametime += std::min(Slept_time[i], MAX_SLEPT_TIME);
+      Slept_time[i] = 0.0f;
+      const bool rendered = objp->flags & OF_RENDERED;
       ObjDoFrame(objp);
+      Frametime = frame_time;
+      const int cycle = may_sleep ? ObjSleepCycle(objp, rendered) : 1;
+      if (cycle > 1)
+        ObjSleep(objp, i, cycle);
+#else
+      ObjDoFrame(objp);
+#endif
 
       if (update_position_history) {
         int slot = Object_map_position_history[OBJNUM(objp)];
@@ -3146,6 +3407,9 @@ void ObjSetPos(object *obj, vector *pos, int roomnum, matrix *orient, bool f_upd
   // Reset the position & recalculate the AABB
   obj->pos = *pos;
   ObjSetAABB(obj);
+#ifdef __DREAMCAST__
+  ObjWake(obj);
+#endif
 
   // Reset the orientation if changed
   if (orient != nullptr)
@@ -3206,7 +3470,8 @@ void ClearTransientObjects(int clear_all) {
   int objnum;
   object *objp;
 
-  for (objnum = 0, objp = Objects; objnum <= Highest_object_index; objnum++, objp++) {
+  for (objnum = 0; objnum <= Highest_object_index; objnum++) {
+    objp = &Objects[objnum];
     if (((objp->type == OBJ_WEAPON) && !(Weapons[objp->id].flags & WF_COUNTERMEASURE)) ||
         (objp->type == OBJ_FIREBALL) || (objp->type == OBJ_DEBRIS) || (objp->type == OBJ_SHARD) ||
         (objp->type == OBJ_SHOCKWAVE) || (objp->type == OBJ_PARTICLE) || (objp->type == OBJ_SPLINTER) ||
@@ -3225,6 +3490,13 @@ void RemapEverything() {
   RemapWeapons();
   RemapSounds();
   RemapPolyModels();
+#ifdef __DREAMCAST__
+  // Now that the weapons and sounds have their final numbers, it's possible to tell which batteries have none
+  for (int i = 0; i < MAX_OBJECT_IDS; i++) {
+    if (Object_info[i].type != OBJ_NONE)
+      TrimStaticWeapons(&Object_info[i]);
+  }
+#endif
 }
 
 // Retruns a pointer to an object given its handle.  Returns NULL if object no longer exists.
@@ -3330,6 +3602,10 @@ void SetObjectDeadFlag(object *obj, bool tell_clients_to_remove, bool play_sound
   ASSERT(obj->type != OBJ_NONE);
   ASSERT(obj != Player_object);
 
+#ifdef __DREAMCAST__
+  Any_dead_objects = true;
+  ObjWake(obj);
+#endif
   obj->flags |= OF_DEAD;
 
   if (tell_clients_to_remove) {
@@ -3352,8 +3628,7 @@ void SetObjectControlType(object *obj, int control_type) {
     int count = 0;
     int i;
 
-    obj->ai_info = mem_rmalloc<ai_frame>();
-    memset(obj->ai_info, 0x00, sizeof(ai_frame)); // DAJ clear the baby
+    obj->ai_info = AIAllocFrame();
 
     for (i = 0; i < num_wbs; i++) {
       ASSERT(pm->poly_wb[i].num_turrets >= 0 && pm->poly_wb[i].num_turrets <= 6400);

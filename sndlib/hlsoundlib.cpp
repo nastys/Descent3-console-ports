@@ -447,6 +447,7 @@
 
 #include <cstring>
 
+#include "split_screen.h"
 #include "hlsoundlib.h"
 #include "ssl_lib.h"
 #include "log.h"
@@ -484,6 +485,11 @@ EnvAudio_Presets[N_ENVAUDIO_PRESETS] = {
     {0.194F, 7.841F, 0.472F}, {1.0F, 1.499F, 0.5F},    {0.097F, 2.767F, 0.224F}, {0.208F, 1.652F, 1.5F},
     {0.652F, 2.886F, 0.25F},  {1.0F, 1.499F, 0.0F},    {0.875F, 8.392F, 1.388F}, {0.139F, 17.234F, 0.666F},
     {0.486F, 7.563F, 0.806F}};
+
+#ifdef __DREAMCAST__
+// One bit for each sound object, see BeginSoundFrame()
+static uint32_t Distant_loops[(MAX_SOUND_OBJECTS + 31) / 32];
+#endif
 
 //////////////////////////////////////////////////////////////////////////////
 hlsSystem::hlsSystem() {
@@ -694,7 +700,21 @@ void hlsSystem::BeginSoundFrame(bool f_in_game) {
   // if sound object is outside listener's cone of audibility, emulate the sound.
   //	if sound is audible, then determine its playback properties.
   //
+#ifdef __DREAMCAST__
+  // Levels have hundreds of looping sounds, most of them too far away. An eighth of those is checked in each frame.
+  static unsigned frame;
+  frame++;
+#endif
   for (i = 0, counter = 0; i < MAX_SOUND_OBJECTS; i++) {
+#ifdef __DREAMCAST__
+    if (((i / 32 + frame) & 7) && (Distant_loops[i / 32] >> (i & 31)) & 1)
+      continue;
+    constexpr uint32_t DISTANT_LOOP = SIF_TOO_FAR | SIF_LOOPING;
+    if ((m_sound_objects[i].m_obj_type_flags & DISTANT_LOOP) == DISTANT_LOOP)
+      Distant_loops[i / 32] |= 1u << (i & 31);
+    else
+      Distant_loops[i / 32] &= ~(1u << (i & 31));
+#endif
     if (m_sound_objects[i].m_obj_type_flags) {
       counter++;
       //			oldvolume = m_sound_objects[i].volume;
@@ -848,6 +868,33 @@ int hlsSystem::Update2dSound(int hlsound_uid, float volume, float pan) {
   return hlsound_uid;
 }
 bool hlsSystem::ComputePlayInfo(int sound_obj_index, vector *virtual_pos, vector *virtual_vel, float *adjusted_volume) {
+#ifdef __DREAMCAST__
+  if (SplitActive() && !PlayingAsSecond()) {
+    // Two listeners share the loudspeakers, so a sound is heard by whoever is closer. For the other one, it is put to where
+    // it would sound the same to the first one.
+    vector pos, vel, rel;
+    float volume;
+    bool audible;
+    {
+      AsPlayer as(Second_player);
+      audible = ComputePlayInfoFor(sound_obj_index, &pos, &vel, &volume);
+      rel = (pos - Viewer_object->pos) * Viewer_object->orient;
+    }
+    const int skip = m_sound_objects[sound_obj_index].play_info.sample_skip_interval;
+    const bool first_audible = ComputePlayInfoFor(sound_obj_index, virtual_pos, virtual_vel, adjusted_volume);
+    if (!audible || (first_audible && vm_GetMagnitude(&rel) >= vm_VectorDistance(virtual_pos, &Viewer_object->pos)))
+      return first_audible;
+    *virtual_pos = Viewer_object->pos + rel * ~Viewer_object->orient;
+    *virtual_vel = vel;
+    *adjusted_volume = volume;
+    m_sound_objects[sound_obj_index].play_info.sample_skip_interval = skip;
+    return true;
+  }
+#endif
+  return ComputePlayInfoFor(sound_obj_index, virtual_pos, virtual_vel, adjusted_volume);
+}
+
+bool hlsSystem::ComputePlayInfoFor(int sound_obj_index, vector *virtual_pos, vector *virtual_vel, float *adjusted_volume) {
   int sound_index;
 
   int sound_seg;
@@ -902,7 +949,12 @@ bool hlsSystem::ComputePlayInfo(int sound_obj_index, vector *virtual_pos, vector
 
   sound_seg = BOA_INDEX(sound_seg);
   ear_seg = BOA_INDEX(Viewer_object->roomnum);
+#ifdef __DREAMCAST__
+  // It's the same both ways, and this only needs one row of the table for all sounds
+  if (!BOA_IsSoundAudible(ear_seg, sound_seg))
+#else
   if (!BOA_IsSoundAudible(sound_seg, ear_seg))
+#endif
     return false;
 
   if (sound_seg != ear_seg && !(sound_seg == Highest_room_index + 1 && ear_seg > Highest_room_index) &&
@@ -1097,6 +1149,10 @@ int hlsSystem::Play3dSound(int sound_index, pos_state *cur_pos, object *cur_obj,
   }
   // find free sound slot.
   for (i = 0; i < MAX_SOUND_OBJECTS; i++) {
+#ifdef __DREAMCAST__
+    if ((Distant_loops[i / 32] >> (i & 31)) & 1)
+      continue; // in use
+#endif
     if (m_sound_objects[i].m_obj_type_flags == SIF_UNUSED)
       break; //
   }
@@ -1107,6 +1163,10 @@ int hlsSystem::Play3dSound(int sound_index, pos_state *cur_pos, object *cur_obj,
     //		Int3();
     return -1;
   }
+#ifdef __DREAMCAST__
+  m_sound_objects.Reserve(i);
+  Distant_loops[i / 32] &= ~(1u << (i & 31));
+#endif
   // Set the current sound
   m_sound_objects[i].m_sound_index = sound_index;
   // Insert the passed flags
@@ -1191,6 +1251,10 @@ int hlsSystem::Play2dSound(int sound_index, int priority, float volume, float pa
     }
   }
   for (i = 0; i < MAX_SOUND_OBJECTS; i++) {
+#ifdef __DREAMCAST__
+    if ((Distant_loops[i / 32] >> (i & 31)) & 1)
+      continue; // in use
+#endif
     if (m_sound_objects[i].m_obj_type_flags == SIF_UNUSED)
       break;
   }
@@ -1201,6 +1265,10 @@ int hlsSystem::Play2dSound(int sound_index, int priority, float volume, float pa
     //		Int3();
     return -1;
   }
+#ifdef __DREAMCAST__
+  m_sound_objects.Reserve(i);
+  Distant_loops[i / 32] &= ~(1u << (i & 31));
+#endif
   // Increment the total number of sounds played
   m_sounds_played++;
   // Initialize the play information to nice values
@@ -1248,6 +1316,10 @@ int hlsSystem::PlayStream(int unique_handle, void *data, int size, int stream_fo
   if (data == nullptr || size <= 0)
     return -1;
   for (i = 0; i < MAX_SOUND_OBJECTS; i++) {
+#ifdef __DREAMCAST__
+    if ((Distant_loops[i / 32] >> (i & 31)) & 1)
+      continue; // in use
+#endif
     if (m_sound_objects[i].m_obj_type_flags == SIF_UNUSED)
       break;
   }
@@ -1256,6 +1328,10 @@ int hlsSystem::PlayStream(int unique_handle, void *data, int size, int stream_fo
     //		Int3();
     return -1;
   }
+#ifdef __DREAMCAST__
+  m_sound_objects.Reserve(i);
+  Distant_loops[i / 32] &= ~(1u << (i & 31));
+#endif
   // Increment the total number of sounds played
   m_sounds_played++;
   // Initialize the play information to nice values

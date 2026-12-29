@@ -48,7 +48,9 @@
 
 #if defined(POSIX)
 #include <unistd.h>
+#ifndef __DREAMCAST__
 #include <pwd.h>
+#endif
 #else
 #include <windows.h>
 #include <Lmcons.h>
@@ -217,7 +219,11 @@ bool oeLnxAppDatabase::write(const char *label, int entry) {
 
 // get the current user's name from the os
 void oeLnxAppDatabase::get_user_name(char *buffer, size_t *size) {
-#if defined(POSIX)
+#if defined(__DREAMCAST__)
+  strncpy(buffer, "Player", (*size) - 1);
+  buffer[(*size) - 1] = '\0';
+  *size = strlen(buffer);
+#elif defined(POSIX)
   struct passwd *pwuid = getpwuid(geteuid());
 
   if ((pwuid != nullptr) && (pwuid->pw_name != nullptr)) {

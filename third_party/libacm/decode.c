@@ -27,7 +27,11 @@
 
 #include "libacm.h"
 
+#ifdef __DREAMCAST__
+#define ACM_BUFLEN	(8*1024)
+#else
 #define ACM_BUFLEN	(64*1024)
+#endif
 
 #define ACM_EXPECTED_EOF -99
 
@@ -171,10 +175,17 @@ static const int map_2bit_near[] = { -2, -1, +1, +2 };
 static const int map_2bit_far[] = { -3, -2, +2, +3 };
 static const int map_3bit[] = { -4, -3, -2, -1, +1, +2, +3, +4 };
 
+#ifdef __DREAMCAST__
+/* Multiplying is about as fast as looking it up, and the table takes 256 KB */
+#define AMPLITUDE(acm, idx) ((idx) * (acm)->amp_step)
+#else
+#define AMPLITUDE(acm, idx) ((acm)->midbuf[idx])
+#endif
+
 /* IOW: (r * acm->subblock_len) + c */
 #define set_pos(acm, r, c, idx) do { \
 		unsigned _pos = ((r) << acm->info.acm_level) + (c); \
-		acm->block[_pos] = acm->midbuf[idx]; \
+		acm->block[_pos] = AMPLITUDE(acm, idx); \
 	} while (0)
 
 /************ Fillers **********/
@@ -589,6 +600,10 @@ static int decode_block(ACMStream *acm)
 	GET_BITS_EXPECT_EOF(pwr, acm, 4);
 	GET_BITS_EXPECT_EOF(val, acm, 16);
 
+#ifdef __DREAMCAST__
+	(void)pwr; (void)count; (void)i; (void)x;
+	acm->amp_step = val;
+#else
 	/* generate tables */
 	count = 1 << pwr;
 	for (i = 0, x = 0; i < count; i++) {
@@ -599,6 +614,7 @@ static int decode_block(ACMStream *acm)
 		acm->midbuf[-i] = (unsigned)x;
 		x -= val;
 	}
+#endif
 
 	/* to_check? */
 	if ((err = fill_block(acm)) <= 0)
@@ -807,8 +823,10 @@ int acm_open_decoder(ACMStream **res, void *arg, struct acm_io_callbacks io_cb, 
 	/* allocate */
 	acm->block = malloc(acm->block_len * sizeof(int));
 	acm->wrapbuf = malloc(acm->wrapbuf_len * sizeof(int));
+#ifndef __DREAMCAST__
 	acm->ampbuf = malloc(0x10000 * sizeof(int));
 	acm->midbuf = acm->ampbuf + 0x8000;
+#endif
 
 	memset(acm->wrapbuf, 0, acm->wrapbuf_len * sizeof(int));
 

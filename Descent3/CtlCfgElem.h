@@ -113,6 +113,9 @@ protected:
   virtual void OnGainFocus();
   virtual void OnDestroy();
   virtual void OnFormat();
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override;
+#endif
 };
 
 struct tCfgDataParts {

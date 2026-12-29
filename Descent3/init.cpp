@@ -910,6 +910,12 @@
 
 // Initialization routines for Descent3/Editor
 
+#ifdef __DREAMCAST__
+#include "split_screen.h"
+#include "linux/lnxdatabase.h"
+#include "registry.h"
+#include "memory_card.h"
+#endif
 #include <algorithm>
 #include <charconv>
 #include <cinttypes>
@@ -917,9 +923,13 @@
 #include <ctime>
 #include <filesystem>
 #include <regex>
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
 #include "gametexture.h"
 #include "object.h"
+#include "gamesave.h"
 #include "init.h"
 #include "config.h"
 #include "3d.h"
@@ -929,6 +939,10 @@
 #include "bitmap.h"
 #include "ddio.h"
 #include "render.h"
+#ifdef __DREAMCAST__
+#include <arch/timer.h>
+#include "../dreamcast/hog_io.h"
+#endif
 #include "descent.h"
 #include "renderer.h"
 #include "vclip.h"
@@ -1173,6 +1187,15 @@ void SaveGameSettings() {
   Database->write("DetailPowerupHalos", Detail_settings.Powerup_halos);
 
   Database->write("RS_resolution", Current_video_resolution_id);
+#ifdef __DREAMCAST__
+  Database->write("RS_shape", Screen_shape);
+  Database->write("RS_split", Split_direction);
+  Database->write("RS_stereo", Stereo_picture);
+  Database->write("RS_stereodepth", Stereo_depth);
+  Database->write("Bumpmapping", DC_Bump_mapping);
+  Database->write("ShowFrameRate", DC_Show_frame_rate);
+  Database->write("MineViewDistance", DC_Mine_view_distance);
+#endif
   Database->write("RS_fov", static_cast<int>(Render_FOV_setting));
   Database->write("RS_fullscreen", static_cast<int>(Game_fullscreen));
 
@@ -1215,6 +1238,12 @@ void SaveGameSettings() {
   Database->write("GAME_base_directory", PATH_TO_CSTR(config_base_directory),
                   strlen(PATH_TO_CSTR(config_base_directory)) + 1);
   Database->write("Language", locdb->GetLanguage().c_str(), strlen(locdb->GetLanguage().c_str()) + 1);
+
+#ifdef __DREAMCAST__
+  // Elsewhere this is written when the program exits, but consoles are just switched off
+  static_cast<oeLnxAppDatabase *>(Database)->GetSystemRegistry()->Export();
+  DC_SaveFile(ddio_GetPrefPath(D3_PREF_ORG, D3_PREF_APP) / ".Descent3Registry");
+#endif
 }
 
 /*
@@ -1338,6 +1367,22 @@ void LoadGameSettings() {
   tempval = std::clamp(tempval, static_cast<int>(D3_DEFAULT_FOV), 90);
   Render_FOV_setting = static_cast<float>(tempval);
   Render_FOV = Render_FOV_setting;
+
+#ifdef __DREAMCAST__
+  Database->read("Bumpmapping", &DC_Bump_mapping);
+  Database->read("ShowFrameRate", &DC_Show_frame_rate);
+  Database->read_int("MineViewDistance", &DC_Mine_view_distance);
+  tempval = SHAPE_NORMAL;
+  Database->read_int("RS_shape", &tempval);
+  DC_SetScreenShape(tempval);
+  Database->read_int("RS_split", &Split_direction);
+  Split_direction = std::clamp(Split_direction, 0, NUM_SPLITS - 1);
+  Database->read_int("RS_stereo", &Stereo_picture);
+  Database->read_int("RS_stereodepth", &Stereo_depth);
+  Stereo_picture = std::clamp(Stereo_picture, 0, NUM_STEREO_MODES - 1);
+  Stereo_depth = std::clamp(Stereo_depth, 1, MAX_STEREO_DEPTH);
+  DC_SetStereo(Stereo_picture, Stereo_depth);
+#endif
 
   Database->read_int("RS_fullscreen", &tempval);
   Game_fullscreen = tempval != 0;
@@ -1676,6 +1721,14 @@ void SetInitMessageLength(const char *c, float amount) {
 
 // amount is 0 to 1
 void UpdateInitMessage(float amount) {
+#ifdef __DREAMCAST__
+  // Showing a frame waits for the display, which takes longer than most of the steps this gets called for
+  static uint64_t next_update = 0;
+  const uint64_t now = timer_ms_gettime64();
+  if (amount < 1.0f && now < next_update)
+    return;
+  next_update = now + 250;
+#endif
   if (Init_in_editor)
     return;
   InitMessage(Init_messagebar_text, (amount * Init_messagebar_portion) + Init_messagebar_offset);
@@ -1976,6 +2029,11 @@ void InitD3Systems2(bool editor) {
 
   PPic_InitDatabase();
 
+#ifdef __DREAMCAST__
+  SGSRememberTables();
+  DC_FreeHogIndexes();
+#endif
+
   //	Set next logical function for game.
   if (editor)
     SetFunctionMode(EDITOR_MODE);
@@ -2008,6 +2066,9 @@ void SetupTempDirectory(void) {
   if (t_arg) {
     Descent3_temp_directory = GameArgs[t_arg + 1];
   } else {
+#ifdef __DREAMCAST__
+    Descent3_temp_directory = "/ram"; // has no subdirectories
+#else
     std::error_code ec;
     std::filesystem::path tempPath = std::filesystem::temp_directory_path(ec);
     if (ec) {
@@ -2015,14 +2076,17 @@ void SetupTempDirectory(void) {
       exit(1);
     }
     Descent3_temp_directory = tempPath / "Descent3" / "cache";
+#endif
   }
 
+#ifndef __DREAMCAST__
   std::error_code ec;
   std::filesystem::create_directories(Descent3_temp_directory, ec);
   if (ec) {
     Error("Could not create temporary directory: \"%s\"", PATH_TO_CSTR(Descent3_temp_directory));
     exit(1);
   }
+#endif
 
   std::filesystem::path tempfilename = ddio_GetTmpFileName(Descent3_temp_directory, "d3t");
 

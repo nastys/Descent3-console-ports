@@ -319,9 +319,13 @@ typedef int socklen_t;
 
 #include "descent.h"
 #include "appdatabase.h"
+#include <algorithm>
 #include "pserror.h"
 #include "log.h"
 #include "networking.h"
+#ifdef __DREAMCAST__
+#include "../dreamcast/network.h"
+#endif
 #include "ddio.h"
 #include "mem.h"
 #include "game.h"
@@ -431,7 +435,7 @@ static int Net_connect_sequence = R_NET_SEQUENCE_NONE;
 //
 
 // a sequence number of -1 will indicate that this packet is not valid
-static network_packet_buffer Psnet_buffers[MAX_PACKET_BUFFERS];
+VM_BSS static network_packet_buffer Psnet_buffers[MAX_PACKET_BUFFERS];
 static int Psnet_seq_number = 0;
 static int Psnet_lowest_id = 0;
 static int Psnet_highest_id = 0;
@@ -501,9 +505,12 @@ struct reliable_socket {
   reliable_net_sendbuffer *sbuffers[MAXNETBUFFERS]; // This is an array of pointers for quick sorting
   uint16_t ssequence[MAXNETBUFFERS];          // This is the sequence number of the given packet
   uint8_t send_urgent;
+  int16_t num_received, num_sent; // how many rbuffers and sbuffers are in use
 };
 
-static reliable_socket reliable_sockets[MAXRELIABLESOCKETS];
+VM_BSS static reliable_socket reliable_sockets[MAXRELIABLESOCKETS];
+static int Reliable_sockets_end = 1; // the ones from here on have never been used
+static bool Resend_now;              // something is urgent
 //*******************************
 #if defined(POSIX)
 #include <fcntl.h>
@@ -550,6 +557,9 @@ void CloseNetworking() {
   }
 #endif
 
+#ifdef __DREAMCAST__
+  DC_StopNetwork();
+#endif
   Network_initted = 0;
   Sockets_initted = 0;
 
@@ -897,6 +907,8 @@ uint16_t nw_CalculateChecksum(void *vptr, int len) {
 
 // Sends data on an unreliable socket
 int nw_Send(network_address *who_to, void *data, int len, int flags) {
+  if (who_to->connection_type == NP_NONE)
+    return 0; // a player at this machine
   if (len == 0) {
     LOG_DEBUG << "Attempting to send 0 byte network packet in nw_Send()";
     Int3();
@@ -955,6 +967,8 @@ int ExtraBufferTempHack = 0;
 // >0 Buffer filled with the number of bytes recieved
 
 int nw_ReceiveReliable(SOCKET socketid, uint8_t *buffer, int max_len) {
+  if (socketid == NW_LOCAL_PLAYER)
+    return 0;
 
   int i;
   if (Use_DirectPlay) {
@@ -983,11 +997,14 @@ int nw_ReceiveReliable(SOCKET socketid, uint8_t *buffer, int max_len) {
   // If the buffer position is the position we are waiting for, fill in
   // the buffer we received in the call to this function and return true
 
+  if (rsocket->num_received == 0)
+    return 0;
   for (i = 0; i < MAXNETBUFFERS; i++) {
     if ((rsocket->rsequence[i] == rsocket->oursequence) && (rsocket->rbuffers[i])) {
       memcpy(buffer, rsocket->rbuffers[i]->buffer, rsocket->recv_len[i]);
       mem_free(rsocket->rbuffers[i]);
       rsocket->rbuffers[i] = nullptr;
+      rsocket->num_received--;
       rsocket->rsequence[i] = 0;
 /*
       mprintf(0,"Found packet for upper layer in nw_ReceiveReliable() %d bytes. seq:%d.\n",
@@ -1034,7 +1051,7 @@ int nw_CheckListenSocket(network_address *from_addr) {
   // nw_WorkReliable();
   nw_DoReceiveCallbacks();
   int i;
-  for (i = 1; i < MAXRELIABLESOCKETS; i++) {
+  for (i = 1; i < Reliable_sockets_end; i++) {
     if (reliable_sockets[i].status == RNF_CONNECTING) {
       reliable_sockets[i].status = RNF_CONNECTED;
       // memcpy(from_addr,&reliable_sockets[i].addr,sizeof(SOCKADDR));
@@ -1066,7 +1083,14 @@ int nw_CheckListenSocket(network_address *from_addr) {
   return INVALID_SOCKET;
 }
 
+void (*nw_Local_player_sends)(uint8_t *data, int length) = nullptr;
+
 int nw_SendReliable(uint32_t socketid, uint8_t *data, int length, bool urgent) {
+  if (socketid == NW_LOCAL_PLAYER) {
+    if (nw_Local_player_sends)
+      nw_Local_player_sends(data, length);
+    return length;
+  }
   int i;
   int bytesout;
   int use_buffer = -1;
@@ -1110,6 +1134,7 @@ int nw_SendReliable(uint32_t socketid, uint8_t *data, int length, bool urgent) {
   }
   if (urgent)
     rsocket->send_urgent = 1;
+  Resend_now |= urgent;
   // See if there is a packet waiting to be sent
   if (-1 != rsocket->waiting_packet_number) {
     int pnum = rsocket->waiting_packet_number;
@@ -1125,6 +1150,7 @@ int nw_SendReliable(uint32_t socketid, uint8_t *data, int length, bool urgent) {
       memset(&send_address, 0, sizeof(network_address));
 
       memcpy(send_header.data, rsocket->sbuffers[pnum], rsocket->send_len[pnum]);
+      send_header.seq = INTEL_SHORT(rsocket->ssequence[pnum]);
       send_header.data_len = INTEL_SHORT(rsocket->send_len[pnum]);
       send_header.type = RNT_DATA;
       send_header.send_time = INTEL_FLOAT(timer_GetTime());
@@ -1167,6 +1193,7 @@ int nw_SendReliable(uint32_t socketid, uint8_t *data, int length, bool urgent) {
 
       rsocket->send_len[i] = length;
       rsocket->sbuffers[i] = mem_rmalloc<reliable_net_sendbuffer>();
+      rsocket->num_sent++;
 
       memcpy(rsocket->sbuffers[i]->buffer, data, length);
 
@@ -1303,7 +1330,7 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
     if (len) {
       // Someone wants to connect, so find a slot
       if (rcv_buff.type == RNT_REQ_CONN) {
-        for (i = 1; i < MAXRELIABLESOCKETS; i++) {
+        for (i = 1; i < Reliable_sockets_end; i++) {
           if ((reliable_sockets[i].status == RNF_CONNECTED) || (reliable_sockets[i].status == RNF_LIMBO))
             // if(memcmp(&rcv_addr,&reliable_sockets[i].addr,sizeof(SOCKADDR))==0)
             if (memcmp(&d3_rcv_addr, &reliable_sockets[i].net_addr, sizeof(network_address)) == 0)
@@ -1328,6 +1355,7 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
             reliable_sockets[i].ping_pos = 0;
             reliable_sockets[i].num_ping_samples = 0;
             reliable_sockets[i].status = RNF_LIMBO;
+            Reliable_sockets_end = std::max(Reliable_sockets_end, i + 1);
             reliable_sockets[i].last_packet_received = timer_GetTime();
             reliable_sockets[i].last_sent = timer_GetTime();
             reliable_sockets[i].waiting_packet_number = -1;
@@ -1351,7 +1379,7 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
 
       // Find out if this is a packet from someone we were expecting a packet.
       rcvaddr = (SOCKADDR_IN *)&rcv_addr;
-      for (i = 1; i < MAXRELIABLESOCKETS; i++) {
+      for (i = 1; i < Reliable_sockets_end; i++) {
 
         rsockaddr = (SOCKADDR_IN *)&reliable_sockets[i].addr;
         if (memcmp(&d3_rcv_addr, &reliable_sockets[i].net_addr, sizeof(network_address)) == 0) {
@@ -1375,9 +1403,9 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
           // this is our connection to the server
           if ((serverconn != -1)) {
             if (rcv_buff.type == RNT_ACK) {
-              int *acknum = (int *)&rcv_buff.data;
-              *acknum = INTEL_INT(*acknum);
-              if (*acknum == (~CONNECTSEQ & 0xffff)) {
+              int acknum;
+              memcpy(&acknum, rcv_buff.data, sizeof(acknum)); // it isn't aligned
+              if (INTEL_INT(acknum) == (~CONNECTSEQ & 0xffff)) {
                 rsocket->status = RNF_CONNECTED;
                 LOG_WARNING << "Got ACK for IAMHERE!";
               }
@@ -1422,15 +1450,17 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
         if (rsocket->ping_pos >= MAX_PING_HISTORY) {
           rsocket->ping_pos = 0;
         }
+        uint32_t acksig;
+        memcpy(&acksig, rcv_buff.data, sizeof(acksig)); // it isn't aligned
+        acksig = INTEL_INT(acksig);
         for (i = 0; i < MAXNETBUFFERS; i++) {
-          uint32_t *acksig = (uint32_t *)&rcv_buff.data;
-          *acksig = INTEL_INT(*acksig);
           if (rsocket)
             if (rsocket->sbuffers[i])
-              if (rsocket->ssequence[i] == *acksig) {
+              if (rsocket->ssequence[i] == acksig) {
                 // mprintf(0,"Received ACK %d\n",*acksig);
                 mem_free(rsocket->sbuffers[i]);
                 rsocket->sbuffers[i] = nullptr;
+                rsocket->num_sent--;
                 rsocket->ssequence[i] = 0;
               }
         }
@@ -1489,6 +1519,7 @@ void nw_WorkReliable(uint8_t *data, int len, network_address *naddr) {
               else
                 rsocket->recv_len[i] = INTEL_SHORT(rcv_buff.data_len);
               rsocket->rbuffers[i] = mem_rmalloc<reliable_net_rcvbuffer>();
+              rsocket->num_received++;
               memcpy(rsocket->rbuffers[i]->buffer, rcv_buff.data, rsocket->recv_len[i]);
               rsocket->rsequence[i] = INTEL_SHORT(rcv_buff.seq);
               // mprintf(0,"Adding packet to receive buffer in nw_ReceiveReliable().\n");
@@ -1520,8 +1551,9 @@ void nw_HandleConnectResponse(uint8_t *data, int len, network_address *server_ad
 
   LOG_DEBUG << "Got a connect response!";
   if (ack_header.type == RNT_ACK) {
-    int *acknum = (int *)&ack_header.data;
-    if (INTEL_INT(*acknum) == CONNECTSEQ) {
+    int acknum;
+    memcpy(&acknum, ack_header.data, sizeof(acknum)); // it isn't aligned
+    if (INTEL_INT(acknum) == CONNECTSEQ) {
       // if(memcmp(&rcv_addr,&sockaddr,sizeof(SOCKADDR))==0)
       {
         for (i = 1; i < MAXRELIABLESOCKETS; i++) {
@@ -1533,6 +1565,7 @@ void nw_HandleConnectResponse(uint8_t *data, int len, network_address *server_ad
             reliable_sockets[i].last_packet_received = timer_GetTime();
             memcpy(&reliable_sockets[i].addr, &rcv_addr, sizeof(SOCKADDR));
             reliable_sockets[i].status = RNF_LIMBO;
+            Reliable_sockets_end = std::max(Reliable_sockets_end, i + 1);
             Net_connect_socket_id = i;
             reliable_sockets[i].last_sent = timer_GetTime();
             reliable_sockets[i].waiting_packet_number = -1;
@@ -1657,6 +1690,8 @@ void nw_ConnectToServer(SOCKET *socket, network_address *server_addr) {
 }
 
 void nw_CloseSocket(SOCKET *sockp) {
+  if (*sockp == NW_LOCAL_PLAYER)
+    return;
   reliable_header diss_conn_header;
 #ifdef WIN32
   if (DP_active) {
@@ -1712,6 +1747,8 @@ void nw_CloseSocket(SOCKET *sockp) {
 }
 
 int nw_CheckReliableSocket(int socknum) {
+  if (socknum == NW_LOCAL_PLAYER)
+    return 1;
   // Checks to see if a socket is connected or not.
   if (Use_DirectPlay) {
     return true;
@@ -2427,7 +2464,14 @@ int nw_DoReceiveCallbacks(void) {
 
   uint8_t packet_data[1500];
 
-  nw_ReliableResend();
+  // The server gets here for every player in every frame, and this goes through what waits for all of them
+  static float last_resend;
+  const float now = timer_GetTime();
+  if (Resend_now || now - last_resend > .005f || now < last_resend) {
+    Resend_now = false;
+    last_resend = now;
+    nw_ReliableResend();
+  }
 
   while (TCP_active) {
     // check if there is any data on the socket to be read.  The amount of data that can be
@@ -2497,7 +2541,7 @@ void nw_ReliableResend(void) {
   int rcode = -1;
   reliable_socket *rsocket = nullptr;
   // Go through each reliable socket that is connected and do any needed work.
-  for (j = 0; j < MAXRELIABLESOCKETS; j++) {
+  for (j = 0; j < Reliable_sockets_end; j++) {
     rsocket = &reliable_sockets[j];
 
     if (serverconn == -1) {
@@ -2528,7 +2572,7 @@ void nw_ReliableResend(void) {
         }
       }
       // Iterate through send buffers.
-      for (i = 0; i < MAXNETBUFFERS; i++) {
+      for (i = 0; rsocket->num_sent && i < MAXNETBUFFERS; i++) {
         if (((i == rsocket->waiting_packet_number) &&
              ((((timer_GetTime() - rsocket->last_sent) > R_NET_PACKET_QUEUE_TIME)) ||
               ((rsocket->mean_ping > 0) && (rsocket->mean_ping < R_NET_PACKET_QUEUE_TIME)) || rsocket->send_urgent)) ||
@@ -2612,7 +2656,8 @@ void nw_ReliableResend(void) {
 
         rcode = nw_SendWithID(NWT_RELIABLE, (uint8_t *)&send_header, RELIABLE_PACKET_HEADER_ONLY_SIZE, &send_address);
 
-        if ((rcode != SOCKET_ERROR) && (WSAEWOULDBLOCK != WSAGetLastError())) {
+        // The last error may be an older one, such as from finding nothing to receive
+        if (rcode > 0) {
           // It must have been sent
           rsocket->last_packet_sent = timer_GetTime();
         }

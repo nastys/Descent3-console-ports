@@ -37,9 +37,14 @@
 #include "pserror.h"
 #include "robotfire.h"
 #include "sounds.h"
+#include "weapon_external.h"
 
 // The array with information for robots, powerups, buildings, etc.
+#ifdef __DREAMCAST__
+paged_array<object_info, MAX_OBJECT_IDS, 5, InitUnusedObjectInfo> Object_info;
+#else
 object_info Object_info[MAX_OBJECT_IDS];
+#endif
 
 // The number of ids of each type in the list
 int Num_object_ids[MAX_OBJECT_TYPES];
@@ -106,13 +111,76 @@ void InitObjectInfo() {
 #define DEFAULT_OBJECT_DRAG 0.1f
 #define DEFAULT_OBJECT_ROTDRAG 0.01f
 
+#ifdef __DREAMCAST__
+static const anim_entry *DefaultAnim() {
+  static anim_entry anim[NUM_ANIMS_PER_CLASS];
+  if (anim[0].spc == 0.0f) {
+    for (anim_entry &entry : anim) {
+      entry.spc = 1.0f;
+      entry.anim_sound_index = SOUND_NONE_INDEX;
+    }
+  }
+  return anim;
+}
+
+// How many object types have these entries. The default ones always have several.
+static int CountAnimUsers(const anim_entry *elem) {
+  if (elem == DefaultAnim())
+    return 2;
+  int count = 0;
+  for (int i = 0; i < MAX_OBJECT_IDS; i++) {
+    if (const anim_class *anim = Object_info[i].anim) {
+      for (int j = 0; j < NUM_MOVEMENT_CLASSES; j++)
+        count += anim[j].elem == elem;
+    }
+  }
+  return count;
+}
+
+void SetAnim(object_info *info, int movement_class, const anim_entry *entries) {
+  constexpr size_t SIZE = sizeof(anim_entry) * NUM_ANIMS_PER_CLASS;
+  const anim_entry *&elem = info->anim[movement_class].elem;
+  if (CountAnimUsers(elem) == 1)
+    mem_free(const_cast<anim_entry *>(elem));
+  elem = DefaultAnim();
+  if (memcmp(elem, entries, SIZE) == 0)
+    return;
+  for (int i = 0; i < MAX_OBJECT_IDS; i++) {
+    if (const anim_class *anim = Object_info[i].anim) {
+      for (int j = 0; j < NUM_MOVEMENT_CLASSES; j++) {
+        if (anim[j].elem != elem && memcmp(anim[j].elem, entries, SIZE) == 0) {
+          elem = anim[j].elem;
+          return;
+        }
+      }
+    }
+  }
+  memcpy(AnimForWriting(info, movement_class), entries, SIZE);
+}
+
+anim_entry *AnimForWriting(object_info *info, int movement_class) {
+  const anim_entry *&elem = info->anim[movement_class].elem;
+  if (CountAnimUsers(elem) > 1) {
+    auto *copy = mem_rmalloc<anim_entry>(NUM_ANIMS_PER_CLASS);
+    if (!copy)
+      Error("Out of memory for animations");
+    memcpy(copy, elem, sizeof(anim_entry) * NUM_ANIMS_PER_CLASS);
+    elem = copy;
+  }
+  return const_cast<anim_entry *>(elem);
+}
+#endif
+
 // Allocs a object for use, returns -1 if error, else index on success
 int AllocObjectID(int type, bool f_anim, bool f_weapons, bool f_ai) {
   int j, k;
 
   for (int i = NUM_STATIC_OBJECTS; i < MAX_OBJECT_IDS; i++) {
     if (Object_info[i].type == OBJ_NONE) {
-      memset(&Object_info[i], 0, sizeof(*Object_info));
+#ifdef __DREAMCAST__
+      Object_info.Reserve(i);
+#endif
+      memset(&Object_info[i], 0, sizeof(object_info));
 
       extern void AISetDefault(t_ai_info * ai_info_ptr);
       if (f_ai) {
@@ -125,9 +193,15 @@ int AllocObjectID(int type, bool f_anim, bool f_weapons, bool f_ai) {
         Object_info[i].static_wb = mem_rmalloc<otype_wb_info>(MAX_WBS_PER_OBJ);
         memset(Object_info[i].static_wb, 0, sizeof(otype_wb_info) * MAX_WBS_PER_OBJ);
         WBClearInfo(Object_info[i].static_wb);
+        Object_info[i].num_static_wb = MAX_WBS_PER_OBJ;
       }
 
       if (f_anim) {
+#ifdef __DREAMCAST__
+        Object_info[i].anim = mem_rmalloc<anim_class>(NUM_MOVEMENT_CLASSES);
+        for (j = 0; j < NUM_MOVEMENT_CLASSES; j++)
+          Object_info[i].anim[j].elem = DefaultAnim();
+#else
         Object_info[i].anim = mem_rmalloc<anim_elem>(NUM_MOVEMENT_CLASSES);
         memset(Object_info[i].anim, 0, sizeof(anim_elem) * NUM_MOVEMENT_CLASSES);
         for (j = 0; j < NUM_MOVEMENT_CLASSES; j++)
@@ -135,6 +209,7 @@ int AllocObjectID(int type, bool f_anim, bool f_weapons, bool f_ai) {
             Object_info[i].anim[j].elem[k].spc = 1.0f;
             Object_info[i].anim[j].elem[k].anim_sound_index = SOUND_NONE_INDEX;
           }
+#endif
       }
 
       Object_info[i].type = type;
@@ -182,6 +257,39 @@ int AllocObjectID(int type, bool f_anim, bool f_weapons, bool f_ai) {
   return -1;
 }
 
+void ResizeStaticWeapons(object_info *info, int count) {
+  if (!info->static_wb || count == info->num_static_wb)
+    return;
+  auto *wb = mem_rmalloc<otype_wb_info>(count);
+  if (!wb)
+    Error("Out of memory for weapons");
+  memset(wb, 0, sizeof(*wb) * count);
+  WBClearInfo(wb, count);
+  memcpy(wb, info->static_wb, sizeof(*wb) * std::min<int>(count, info->num_static_wb));
+  mem_free(info->static_wb);
+  info->static_wb = wb;
+  info->num_static_wb = count;
+}
+
+void TrimStaticWeapons(object_info *info) {
+  if (!info->static_wb)
+    return;
+  int count = info->num_static_wb;
+  for (; count > 1; count--) {
+    const otype_wb_info &wb = info->static_wb[count - 1];
+    bool used = false;
+    for (int i = 0; i < MAX_WB_GUNPOINTS; i++)
+      used |= wb.gp_weapon_index[i] != LASER_INDEX;
+    for (int i = 0; i < MAX_WB_FIRING_MASKS; i++)
+      used |= wb.fm_fire_sound_index[i] != SOUND_NONE_INDEX || wb.gp_fire_masks[i] > 1 || wb.anim_time[i] != 0.0f;
+    if (used || wb.num_masks > 1 || wb.flags || wb.aiming_flags || wb.energy_usage != 0.0f || wb.ammo_usage != 0.0f)
+      break;
+  }
+  if (info->render_handle >= 0 && (info->type == OBJ_ROBOT || info->type == OBJ_BUILDING || info->type == OBJ_CLUTTER))
+    count = std::max<int>(count, std::min<int>(Poly_models[info->render_handle].num_wbs, MAX_WBS_PER_OBJ));
+  ResizeStaticWeapons(info, count);
+}
+
 // Frees object index n
 void FreeObjectID(int n) {
   ASSERT(Object_info[n].type != OBJ_NONE);
@@ -198,6 +306,14 @@ void FreeObjectID(int n) {
   }
   if (Object_info[n].anim) // DAJ LEAK FIX
   {
+#ifdef __DREAMCAST__
+    for (int i = 0; i < NUM_MOVEMENT_CLASSES; i++) {
+      const anim_entry *elem = Object_info[n].anim[i].elem;
+      Object_info[n].anim[i].elem = DefaultAnim();
+      if (CountAnimUsers(elem) == 0)
+        mem_free(const_cast<anim_entry *>(elem));
+    }
+#endif
     mem_free(Object_info[n].anim);
     Object_info[n].anim = nullptr;
   }
@@ -294,7 +410,7 @@ int FindObjectIDName(const char *name) {
   ASSERT(name != nullptr);
 
   for (i = 0; i < MAX_OBJECT_IDS; i++)
-    if ((Object_info[i].type != OBJ_NONE) && !stricmp(name, Object_info[i].name))
+    if ((Object_info[i].type != OBJ_NONE) && SameName(name, Object_info[i].name))
       return i;
 
   return -1;
@@ -348,6 +464,16 @@ void RemapStaticIDs() {
 
     int cur_index = FindObjectIDName(IGNORE_TABLE(Static_object_names[i]));
 
+#ifdef __DREAMCAST__
+    // The red one is only for teams, and comes with version 1.3 (extra13.hog), which the demo for Windows doesn't have.
+    // Its slot has to stay taken, as anything in it counts as a Guide-Bot. Nothing uses what goes there.
+    const bool use_copy = cur_index == -1 && i == ROBOT_GUIDEBOTRED;
+    if (use_copy)
+      cur_index = ROBOT_GUIDEBOT;
+#else
+    constexpr bool use_copy = false;
+#endif
+
     if (cur_index == -1) {
       // The object we are trying to find is not loaded or doesn't exist
       Error("Cannot find object <%s>", Static_object_names[i]);
@@ -374,7 +500,22 @@ void RemapStaticIDs() {
     }
 
     // Copy static ID into new slot
+#ifdef __DREAMCAST__
+    Object_info.Reserve(i);
+#endif
     Object_info[i] = Object_info[cur_index];
+
+    if (use_copy) {
+      strcpy(Object_info[i].name, IGNORE_TABLE(Static_object_names[i]));
+      Object_info[i].type = OBJ_CLUTTER; // needs none of these, which belong to the other one
+      Object_info[i].description = nullptr;
+      Object_info[i].ai_info = nullptr;
+      Object_info[i].static_wb = nullptr;
+      Object_info[i].num_static_wb = 0;
+      Object_info[i].anim = nullptr;
+      Num_object_ids[Object_info[i].type]++;
+      continue;
+    }
 
     // Free up the old slot
     Object_info[cur_index].type = OBJ_NONE;

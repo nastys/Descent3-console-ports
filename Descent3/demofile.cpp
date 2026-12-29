@@ -267,6 +267,13 @@
 
 #include <cstdio>
 #include <filesystem>
+#ifdef __DREAMCAST__
+#include <algorithm>
+#include <regex>
+#include <vector>
+
+#include "sd_card.h"
+#endif
 
 #include "cfile.h"
 #include "ddio.h"
@@ -300,6 +307,7 @@
 #include "cockpit.h"
 // We borrow a lot of code from the savegame system
 #include "gamesave.h"
+#include "d3music.h"
 #include "demofile.h"
 
 extern bool is_multi_demo;
@@ -344,6 +352,9 @@ void DemoToggleRecording() {
   if (Demo_flags == DF_RECORDING) {
     // Stop recording and close the file
     cfclose(Demo_cfp);
+#ifdef __DREAMCAST__
+    DC_SyncSdCard();
+#endif
     Demo_flags = DF_NONE;
     AddBlinkingHUDMessage(TXT_DEMOSAVED);
 
@@ -356,7 +367,21 @@ void DemoToggleRecording() {
 
   //	hand coded 128 because long filenames were failing in cfopen(which called fopen, which failed on very
   // long filenames.  instead of printing a message out to the user, just don't allow filenames that long)
+#ifdef __DREAMCAST__
+  if (!DC_HaveSdCard()) {
+    AddBlinkingHUDMessage("Recording needs an SD card");
+    return;
+  }
+  for (int i = 1; i < 1000; i++) {
+    snprintf(szfile, sizeof(szfile), "demo%02d", i);
+    std::error_code error;
+    if (!std::filesystem::exists(cf_GetWritableBaseDirectory() / "demo" / (std::string(szfile) + ".dem"), error))
+      break;
+  }
+  {
+#else
   if (DoEditDialog(TXT_DEMOFILENAME, szfile, 128)) {
+#endif
     std::filesystem::path demo_directory = cf_GetWritableBaseDirectory() / "demo";
 
     std::error_code ec;
@@ -382,6 +407,10 @@ void DemoToggleRecording() {
       return;
     }
 
+#ifdef __DREAMCAST__
+    // Writing many small pieces takes far longer than a few large ones
+    setvbuf(Demo_cfp->file, nullptr, _IOFBF, 16384);
+#endif
     // Set up the demo variables
     if (!(Game_mode & GM_MULTI)) {
       MultiBuildMatchTables();
@@ -391,6 +420,19 @@ void DemoToggleRecording() {
     Demo_flags = DF_RECORDING;
     // Write the header
     DemoWriteHeader();
+#ifdef __DREAMCAST__
+    // Which music plays depends on what happened before. This comes ahead of the first frame, see DemoFrame().
+    {
+      int16_t region = D3MusicGetPendingRegion();
+      if (region < 0)
+        region = D3MusicGetRegion();
+      msafe_struct music{};
+      music.index = region;
+      music.slot = -1;
+      if (region >= 0)
+        msafe_CallFunction(MSAFE_MUSIC_REGION, &music);
+    }
+#endif
     DemoStartNewFrame();
   }
 }
@@ -1166,6 +1208,9 @@ void DemoFrame() {
   uint8_t opcode;
   if (Demo_flags != DF_PLAYBACK)
     return;
+#ifdef __DREAMCAST__
+  const bool at_start = Demo_first_frame;
+#endif
   if (!Demo_first_frame) {
     Demo_frame_ofs = 0;
 
@@ -1209,6 +1254,11 @@ void DemoFrame() {
     }
     switch (opcode) {
     case DT_NEW_FRAME:
+#ifdef __DREAMCAST__
+      // Go straight to the music which played, rather than after the level's introduction
+      if (at_start && D3MusicGetPendingRegion() >= 0)
+        D3MusicSetRegion(D3MusicGetPendingRegion(), true);
+#endif
       DemoReadNewFrame();
       exit_loop = 1;
       break;
@@ -1420,6 +1470,46 @@ bool LoadDemoDialog() {
   //	return false;
   // #else
 
+#ifdef __DREAMCAST__
+  // The usual window needs a keyboard, and there is only one place where demos can be
+  constexpr int LIST_ID = 0x100;
+  std::vector<std::filesystem::path> files;
+  if (DC_HaveSdCard()) {
+    ddio_DoForeachFile(cf_GetWritableBaseDirectory() / "demo", std::regex(".*\\.dem", std::regex::icase),
+                       [&files](const std::filesystem::path &path) { files.push_back(path); });
+  }
+  if (files.empty()) {
+    DoMessageBox(TXT_VIEWDEMO,
+                 DC_HaveSdCard() ? "There are no demos on the SD card yet." : "Demos are recorded to an SD card. There is none.",
+                 MSGBOX_OK);
+    return false;
+  }
+  std::sort(files.begin(), files.end());
+
+  newuiTiledWindow window;
+  window.Create(TXT_VIEWDEMO, 0, 0, 384, 288);
+  newuiSheet *sheet = window.GetSheet();
+  sheet->NewGroup(nullptr, 10, 0);
+  newuiListBox *list = sheet->AddListBox(300, 160, LIST_ID, UILB_NOSORT);
+  sheet->NewGroup(nullptr, 110, 186, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_OK, UID_OK);
+  sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+  for (const auto &file : files)
+    list->AddItem(PATH_TO_CSTR(file.stem()));
+  window.Open();
+  int res;
+  do {
+    res = window.DoUI();
+  } while (res != UID_OK && res != UID_CANCEL && res != LIST_ID && res != NEWUIRES_FORCEQUIT);
+  const int chosen = list->GetCurrentIndex();
+  window.Close();
+  window.Destroy();
+  if ((res != UID_OK && res != LIST_ID) || chosen < 0 || chosen >= static_cast<int>(files.size()))
+    return false;
+  Demo_fname = files[chosen];
+  return true;
+#endif
+
   std::filesystem::path file = cf_GetWritableBaseDirectory() / "demo";
 
   if (DoPathFileDialog(false, file, TXT_VIEWDEMO, {"*.dem"}, PFDF_FILEMUSTEXIST)) {
@@ -1439,11 +1529,18 @@ void DemoAbort(bool deletefile) {
     gs_Xlates = nullptr;
 
     cfclose(Demo_cfp);
+#ifdef __DREAMCAST__
+    const bool recording = Demo_flags == DF_RECORDING;
+#endif
     Demo_flags = DF_NONE;
     if (deletefile) {
       std::error_code ec;
       std::filesystem::remove(Demo_fname, ec);
     }
+#ifdef __DREAMCAST__
+    if (recording)
+      DC_SyncSdCard();
+#endif
     Old_demo_fname = Demo_fname;
     Demo_fname.clear();
     return;

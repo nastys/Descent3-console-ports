@@ -29,6 +29,7 @@
 #include "object.h"
 #include "log.h"
 #include "terrain.h"
+#include "renderer.h"
 #include "pserror.h"
 #include "bitmap.h"
 #include "gametexture.h"
@@ -49,7 +50,7 @@
 // How far we can see (in world coordinates)
 float VisibleTerrainZ;
 
-terrain_segment Terrain_seg[(TERRAIN_WIDTH+1) * (TERRAIN_DEPTH+1)];
+terrain_segment Terrain_seg[(TERRAIN_WIDTH+1) * (TERRAIN_DEPTH+1)] VM_BSS;
 terrain_tex_segment Terrain_tex_seg[TERRAIN_TEX_WIDTH * TERRAIN_TEX_DEPTH];
 terrain_sky Terrain_sky;
 
@@ -62,10 +63,43 @@ int16_t Terrain_seg_render_objs[TERRAIN_WIDTH * TERRAIN_DEPTH];
 int TerrainLightmaps[4];
 
 // A list of terrain to render
-terrain_render_info Terrain_list[MAX_CELLS_TO_RENDER];
+terrain_render_info Terrain_list[MAX_CELLS_TO_RENDER] VM_BSS;
 
-uint16_t *Terrain_rotate_list; // which points have been sub/rotated this frame
+terrain_frame *Terrain_rotate_list; // which points have been sub/rotated this frame
+#ifdef __DREAMCAST__
+paged_point_buffer World_point_buffer; // Rotated points
+
+g3Point *paged_point_buffer::NewPage(int i) {
+  if (i < 0 || i >= NUM_PAGES * PAGE_SIZE)
+    Error("Too many points to render (%d)", i);
+  g3Point *&block = blocks[num_pages / BLOCK_PAGES];
+  if (!block)
+    block = mem_rmalloc<g3Point>(BLOCK_PAGES * PAGE_SIZE);
+  if (!block)
+    Error("Out of memory for points to render");
+  g3Point *page = block + (num_pages++ % BLOCK_PAGES) * PAGE_SIZE;
+  for (int n = 0; n < PAGE_SIZE; n++)
+    page[n].p3_flags = 0; // the rest is written before it is used
+  return page;
+}
+
+void paged_point_buffer::Clear() {
+  if (num_pages)
+    memset(pages, 0, sizeof(pages));
+  num_pages = 0;
+}
+
+void paged_point_buffer::Free() {
+  Clear();
+  for (auto &block : blocks) {
+    if (block)
+      mem_free(block);
+    block = nullptr;
+  }
+}
+#else
 g3Point *World_point_buffer; // Rotated points
+#endif
 
 // The min/max values for a particular region of terrain
 uint8_t *Terrain_min_height_int[7];
@@ -73,16 +107,33 @@ uint8_t *Terrain_max_height_int[7];
 // Texture values for a particular region
 
 // Terrain dynamic lighting table
-uint8_t Terrain_dynamic_table[TERRAIN_WIDTH * TERRAIN_DEPTH];
+uint8_t Terrain_dynamic_table[TERRAIN_WIDTH * TERRAIN_DEPTH] VM_BSS;
 
 // Terrain normals depending on LOD
+#ifdef __DREAMCAST__
+terrain_normals computed_terrain_normals::operator[](int seg) const {
+  terrain_normals n = {{0, 1.0, 0}, {0, 1.0, 0}};
+  const int i = seg / TERRAIN_WIDTH, t = seg % TERRAIN_WIDTH;
+  if (i >= TERRAIN_DEPTH - 1 || t >= TERRAIN_WIDTH - 1)
+    return n;
+
+  vector a = {0, Terrain_seg[seg].y, 0};
+  vector b = {0, Terrain_seg[seg + TERRAIN_WIDTH].y, TERRAIN_SIZE};
+  vector c = {TERRAIN_SIZE, Terrain_seg[seg + TERRAIN_WIDTH + 1].y, TERRAIN_SIZE};
+  vector d = {TERRAIN_SIZE, Terrain_seg[seg + 1].y, 0};
+  vm_GetNormal(&n.normal1, &a, &b, &c);
+  vm_GetNormal(&n.normal2, &a, &c, &d);
+  return n;
+}
+#else
 terrain_normals *TerrainNormals[MAX_TERRAIN_LOD];
+#endif
 
 // Max deltas per terrain lod block
 float *TerrainDeltaBlocks[MAX_TERRAIN_LOD];
 
 // Tracks edges of LOD
-uint8_t TerrainJoinMap[TERRAIN_WIDTH * TERRAIN_DEPTH];
+uint8_t TerrainJoinMap[TERRAIN_WIDTH * TERRAIN_DEPTH] VM_BSS;
 
 // Terrain Y values
 float Terrain_y_values[256];
@@ -431,6 +482,7 @@ void DeformTerrainPoint(int x, int z, int change_height) {
     }
   }
 
+#ifndef __DREAMCAST__
   // Update normals
 
   for (i = sz; i <= z; i++) {
@@ -472,6 +524,7 @@ void DeformTerrainPoint(int x, int z, int change_height) {
       vm_GetNormal(&TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + t].normal2, &a, &b, &c);
     }
   }
+#endif
 }
 
 void UpdateSingleTerrainLightmap(int which);
@@ -548,6 +601,9 @@ void DeformTerrain(vector *pos, int depth, float size) {
 }
 
 // Builds normals for the currently loaded terrain
+#ifdef __DREAMCAST__
+void BuildTerrainNormals() {} // done on demand
+#else
 void BuildTerrainNormals() {
   int i, t, l, z, x;
   vector a, b, c;
@@ -604,6 +660,8 @@ void BuildTerrainNormals() {
   }
 }
 
+#endif
+
 void GenerateTerrainLight() {
   // Generates a lighting value for every terrain cell
   int i;
@@ -615,7 +673,8 @@ void GenerateTerrainLight() {
   vm_NormalizeVector(&camera_light);
 
   for (i = 0; i < TERRAIN_WIDTH * TERRAIN_DEPTH; i++) {
-    float dp = (-vm_DotProduct(&camera_light, &TerrainNormals[MAX_TERRAIN_LOD - 1][i].normal1) + 1.0) / 2;
+    vector normal = TerrainNormals[MAX_TERRAIN_LOD - 1][i].normal1;
+    float dp = (-vm_DotProduct(&camera_light, &normal) + 1.0) / 2;
     Terrain_seg[i].l = Float_to_ubyte(dp);
     Terrain_seg[i].r = Terrain_seg[i].l;
     Terrain_seg[i].g = Terrain_seg[i].l;
@@ -628,8 +687,10 @@ void GenerateTerrainLight() {
 void CloseTerrain(void) {
   int i;
 
+#ifndef __DREAMCAST__
   for (i = MAX_TERRAIN_LOD - 1; i < MAX_TERRAIN_LOD; i++)
     mem_free(TerrainNormals[i]);
+#endif
 
   for (i = 0; i < 7; i++) {
     if (Terrain_min_height_int[i])
@@ -640,7 +701,11 @@ void CloseTerrain(void) {
 
   if (!Dedicated_server) {
     mem_free(Terrain_rotate_list);
+#ifdef __DREAMCAST__
+    World_point_buffer.Free();
+#else
     mem_free(World_point_buffer);
+#endif
 
     for (i = 0; i < MAX_TERRAIN_LOD - 1; i++)
       mem_free(TerrainDeltaBlocks[i]);
@@ -888,8 +953,10 @@ void ResetTerrain(int force) {
 #endif
       Terrain_seg[i * TERRAIN_WIDTH + t].objects = -1;
       Terrain_seg[i * TERRAIN_WIDTH + t].flags = 0;
+#ifndef __DREAMCAST__
       Terrain_seg[i * TERRAIN_WIDTH + t].lm_quad = ((i / 128) * 2) + (t / 128);
       Terrain_seg[i * TERRAIN_WIDTH + t].texseg_index = ((i >> 3) * TERRAIN_TEX_WIDTH) + (t >> 3);
+#endif
 
       Terrain_dynamic_table[i * TERRAIN_WIDTH + t] = 0xFF;
     }
@@ -964,11 +1031,13 @@ void InitTerrain(void) {
 
   // Setup stuff for rendering
   if (!Dedicated_server) {
-    Terrain_rotate_list = (uint16_t *)mem_malloc(TERRAIN_WIDTH * TERRAIN_DEPTH * sizeof(uint16_t));
+    Terrain_rotate_list = mem_rmalloc<terrain_frame>(TERRAIN_WIDTH * TERRAIN_DEPTH);
     ASSERT(Terrain_rotate_list);
 
+#ifndef __DREAMCAST__
     World_point_buffer = mem_rmalloc<g3Point>(TERRAIN_WIDTH * TERRAIN_DEPTH);
     ASSERT(World_point_buffer);
+#endif
 
     // Allocate space for lod delta tree and unique texture IDs
     for (i = 0; i < MAX_TERRAIN_LOD - 1; i++) {
@@ -979,6 +1048,7 @@ void InitTerrain(void) {
     }
   }
 
+#ifndef __DREAMCAST__
   // Allocate space for lod normals
 
   for (i = MAX_TERRAIN_LOD - 1; i < MAX_TERRAIN_LOD; i++) {
@@ -988,6 +1058,7 @@ void InitTerrain(void) {
     TerrainNormals[i] = mem_rmalloc<terrain_normals>(w * h);
     memset(TerrainNormals[i], 0, w * h * sizeof(terrain_normals));
   }
+#endif
 
   // Allocate space for our min/max tables
   for (i = 0; i < 7; i++) {
@@ -1013,6 +1084,9 @@ void InitTerrain(void) {
     TerrainLightmaps[i] = lm_AllocLightmap(128, 128);
     ASSERT(TerrainLightmaps[i] != BAD_LM_INDEX);
     GameLightmaps[TerrainLightmaps[i]].flags |= LF_WRAP;
+#ifdef __DREAMCAST__
+    rend_PreUploadTextureToCard(TerrainLightmaps[i], MAP_TYPE_LIGHTMAP); // so main memory can be freed
+#endif
   }
 
   for (i = 0; i < MAX_TERRAIN_LOD; i++) {
@@ -1135,9 +1209,15 @@ void UpdateTerrainLightmaps() {
   for (i = 0; i < 4; i++) {
     GameLightmaps[TerrainLightmaps[i]].flags |= LF_CHANGED;
     GameLightmaps[TerrainLightmaps[i]].flags &= ~LF_LIMITS;
+#ifdef __DREAMCAST__
+    rend_PreUploadTextureToCard(TerrainLightmaps[i], MAP_TYPE_LIGHTMAP);
+#endif
   }
 }
 
+#ifdef __DREAMCAST__
+void BuildNormalForTerrainSegment(int) {}
+#else
 // Builds the surface normal for terrain segment n
 void BuildNormalForTerrainSegment(int n) {
   int i, t;
@@ -1179,6 +1259,8 @@ void BuildNormalForTerrainSegment(int n) {
   vm_GetNormal(&TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + t].normal2, &a, &b, &c);
 }
 
+#endif
+
 // Builds the vertex normal for terrain segment n
 void BuildLightingNormalForSegment(int n) {
   int i, t, hback, vback;
@@ -1202,10 +1284,10 @@ void BuildLightingNormalForSegment(int n) {
 
   vm_MakeZero(&temp);
 
-  vm_AddVectors(&temp, &temp, &TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + hback].normal2);
-  vm_AddVectors(&temp, &temp, &TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + t].normal2);
-  vm_AddVectors(&temp, &temp, &TerrainNormals[MAX_TERRAIN_LOD - 1][(vback)*TERRAIN_WIDTH + hback].normal1);
-  vm_AddVectors(&temp, &temp, &TerrainNormals[MAX_TERRAIN_LOD - 1][(vback)*TERRAIN_WIDTH + t].normal2);
+  temp += TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + hback].normal2;
+  temp += TerrainNormals[MAX_TERRAIN_LOD - 1][i * TERRAIN_WIDTH + t].normal2;
+  temp += TerrainNormals[MAX_TERRAIN_LOD - 1][(vback)*TERRAIN_WIDTH + hback].normal1;
+  temp += TerrainNormals[MAX_TERRAIN_LOD - 1][(vback)*TERRAIN_WIDTH + t].normal2;
 
   vm_AverageVector(&temp, 4);
   //	vm_NormalizeVectorFast (&temp);

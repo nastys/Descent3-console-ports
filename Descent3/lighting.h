@@ -35,7 +35,11 @@
 
 #define INVISIBLE_VOLUME_ELEMENT 0x01
 
+#ifdef __DREAMCAST__
+#define MAX_SPECULAR_INCREMENTS 1024
+#else
 #define MAX_SPECULAR_INCREMENTS 4096
+#endif
 
 extern float Specular_tables[3][MAX_SPECULAR_INCREMENTS];
 
@@ -100,5 +104,22 @@ void DoDestroyedLightsForFrame();
 
 // Blends all the edges that need blending for this frame
 void BlendAllLightingEdges();
+
+#ifdef __DREAMCAST__
+// Where a lightmap is. The level files have this too, but it takes a lot of memory and can be found from the face.
+struct lightmap_geometry {
+  vector upper_left, normal;
+  matrix facematrix; // rvec and uvec are the directions of the lightmap's axes
+  float xspacing, yspacing;
+};
+
+struct face;
+struct room;
+struct polyface;
+struct bsp_info;
+struct lightmap_object_face;
+lightmap_geometry GetLightmapGeometry(const room *rp, const face *fp);
+lightmap_geometry GetLightmapGeometry(const bsp_info *sm, const polyface *poly_fp, const lightmap_object_face *fp);
+#endif
 
 #endif

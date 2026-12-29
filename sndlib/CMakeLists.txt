@@ -17,6 +17,11 @@ set(CPPS
   sdlsound.cpp
 )
 
+if(DREAMCAST)
+  list(APPEND HEADERS aica_mixer.h)
+  list(APPEND CPPS aica_mixer.cpp)
+endif()
+
 add_library(sndlib STATIC ${HEADERS} ${CPPS})
 target_link_libraries(sndlib PRIVATE
   cfile

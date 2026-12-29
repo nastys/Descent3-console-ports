@@ -57,6 +57,7 @@
 int g_spdFactorNum = 0;
 static int g_spdFactorDenom = 10;
 static int g_frameUpdated = 0;
+int g_framesSkipped = 0;
 
 static short get_short(const unsigned char *data) {
   return D3::convert_le<int16_t>(data[0] | (data[1] << 8));
@@ -70,10 +71,14 @@ static int get_int(const unsigned char *data) {
   return D3::convert_le<int32_t>(data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24));
 }
 
+#ifndef __DREAMCAST__ // 32 KB, and nothing reads it
 static unsigned int unhandled_chunks[32 * 256];
+#endif
 
 static int default_seg_handler(unsigned char major, unsigned char minor, unsigned char *data, int len, void *context) {
+#ifndef __DREAMCAST__
   unhandled_chunks[major << 8 | minor]++;
+#endif
   return 1;
 }
 
@@ -215,7 +220,7 @@ static int audio_data_handler(unsigned char major, unsigned char minor, unsigned
         mveaudio_process((char *)buf, data, snd_ds->GetSampleSize(), snd_ds->IsCompressed());
       } else {
         // SILENCE, MORTALS!
-        memset(data, 0, size);
+        memset(buf, 0, size);
       }
       snd_ds->FillBuffer((char *)buf, size);
       free(buf);
@@ -269,10 +274,13 @@ static int create_videobuf_handler(unsigned char major, unsigned char minor, uns
   g_width = w << 3;
   g_height = h << 3;
 
-  /* TODO: * 4 causes crashes on some files */
   /* only malloc once */
   if (g_vBuffers == nullptr)
-    g_vBackBuf1 = g_vBuffers = mve_alloc(g_width * g_height * 8);
+    g_vBackBuf1 = g_vBuffers = mve_alloc(g_width * g_height * 4);
+  if (g_vBuffers == nullptr) {
+    videobuf_created = 0;
+    return 0;
+  }
   if (truecolor) {
     g_vBackBuf2 = (unsigned short *)g_vBackBuf1 + (g_width * g_height);
   } else {
@@ -292,6 +300,16 @@ static int display_video_handler(unsigned char major, unsigned char minor, unsig
     g_destX = (g_screenWidth - g_width) >> 1;
   if (g_destY == -1) // center it
     g_destY = (g_screenHeight - g_height) >> 1;
+
+  // Showing a frame takes time, so when too late leave some out to catch up
+  static int skipped = 0;
+  if (timer_started && timer_getmicroseconds() > timer_expire + micro_frame_delay && skipped < 4) {
+    skipped++;
+    g_framesSkipped++;
+    g_frameUpdated = 1;
+    return 1;
+  }
+  skipped = 0;
 
   mve_showframe((unsigned char *)g_vBackBuf1, g_width, g_height, 0, 0, g_width, g_height, g_destX, g_destY,
                 g_truecolor);
@@ -415,6 +433,10 @@ MVESTREAM* MVE_rmPrepMovie(void *src, int x, int y, int track) {
   mve_set_handler(mve, MVE_OPCODE_VIDEODATA, video_data_handler);
 
   mve_play_next_chunk(mve); /* video initialization chunk */
+  if (g_vBuffers == nullptr) {
+    MVE_rmEndMovie(mve);
+    return nullptr;
+  }
   if (mve_audio_enabled)
     mve_play_next_chunk(mve); /* audio initialization chunk */
 

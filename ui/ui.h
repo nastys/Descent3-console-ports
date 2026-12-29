@@ -269,6 +269,9 @@
 
 #include <cstdint>
 
+#ifdef __DREAMCAST__
+#include "ddio.h"
+#endif
 #include "grdefs.h"
 #include "uires.h"
 
@@ -439,6 +442,12 @@ protected:
   virtual void OnDestroy(){};                      // override: behavior when gadget is destroyed.
   virtual void OnUserProcess(){};                  // override: behavior when gadget is processed
   virtual void OnNotifySelect(UIGadget *sender){}; // override: send gadget select message to another gadget.
+#ifdef __DREAMCAST__
+  virtual bool UsesArrow(int key) { return false; } // override: true if an arrow key does something in the gadget now,
+                                                    // and doesn't move to the next gadget in that direction
+  virtual UIGadget *EntryPoint() { return this; }   // override: gadget which gets the focus instead when moving here
+  virtual bool MarksFocus() const { return false; } // override: true if the gadget itself shows well that it has the focus
+#endif
 
   //	typically this function is called by a child class when we want
   //	to tell the caller that this gadget was selected for something.
@@ -738,6 +747,11 @@ class UIEdit : public UIGadget {
   int m_X1b, m_X2b, m_Yb; // x boundaries of text.
   int m_ScrollThresh;     // scrolling x threshold.
   bool m_UpdateCount;     // used to update scroll position on next draw frame.
+#ifdef __DREAMCAST__
+  bool m_Opened = false;  // the key which is down made it active
+
+  void PadKeyDown(int key); // changes the text with just arrow keys
+#endif
 
   //	called from outside gadget hierarchy.
 protected:
@@ -759,6 +773,9 @@ protected:
   virtual void OnMouseBtnUp(int btn);   // behavior when mouse button is released.
   virtual void OnSelect();
   virtual void OnDestroy(); // override: behavior when gadget is destroyed.
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override { return m_Active; }
+#endif
 
 public:
   void Create(UIWindow *parent, int id, int x, int y, int w, int h, int flags = 0);
@@ -831,6 +848,9 @@ protected:
   virtual void OnGainFocus(){};         // override: behavior when gadget gains input focus.
   virtual void OnDraw();                // behavior when gadget is being drawn.
   virtual void OnDestroy();             // behavior when gadget is being destroyed.
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override { return key == KEY_LEFT || key == KEY_RIGHT; }
+#endif
   virtual void OnKeyDown(int key);      //	behavior when key is pressed.
   virtual void OnKeyUp(int key);        // behavior when key is released.
   virtual void OnMouseBtnDown(int btn); // behavior when mouse button is pressed.
@@ -892,6 +912,9 @@ protected:
   virtual void OnLostFocus();           // override: behavior when gadget loses input focus.
   virtual void OnGainFocus();           // override: behavior when gadget gains input focus.
   virtual void OnDraw();                // behavior when gadget is being drawn.
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override;
+#endif
   virtual void OnKeyDown(int key);      //	behavior when key is pressed.
   virtual void OnKeyUp(int key);        // behavior when key is released.
   virtual void OnMouseBtnDown(int btn); // behavior when mouse button is pressed.
@@ -1038,6 +1061,9 @@ class UIWindow : public UIObject {
 private:
   bool TrapKey(int key);
   void UntrapKey(int key);
+#ifdef __DREAMCAST__
+  void MoveFocus(int key); // to the nearest gadget in the direction of an arrow key
+#endif
   void LockFocusOnGadget(UIGadget *gadget); // forces a particular gadget into focus, always until unlocked.
   void UnlockFocusOnGadget();
 
@@ -1053,6 +1079,9 @@ protected:
   virtual void OnDestroy(){};      // overridable: called in Destroy
   virtual void OnKeyDown(int key); //	behavior when key is pressed.
   virtual void OnKeyUp(int key);   // behavior when key is released.
+#ifdef __DREAMCAST__
+  virtual UIGadget *BackTarget() { return nullptr; } // gadget which Escape goes to before it closes the window, if any
+#endif
 
 public:
   static void SetDefaultFont(int font) { // sets the default font for any window

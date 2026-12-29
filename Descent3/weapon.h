@@ -418,6 +418,9 @@ extern bool ObjectsAreRelated(int o1, int o2);
 // Selects a weapon
 void SelectWeapon(int slot);
 
+// selects a particular weapon, which the player has to have
+void SelectWeaponIndex(int index);
+
 // automatically switches primary weapon to this value. and type.
 int SwitchPlayerWeapon(int weapon_type);
 

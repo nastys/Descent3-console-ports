@@ -1243,7 +1243,9 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "ddio.h"
 #include "LoadLevel.h"
 
 #include "cfile.h"
@@ -1274,6 +1276,7 @@
 #include "render.h"
 #include "weapon.h"
 #include "special_face.h"
+#include "config.h"
 #include "stringtable.h"
 #include "ambient.h"
 #include "matcen.h"
@@ -1315,10 +1318,52 @@ char *LocalizeLevelName(const char *level);
 
 // Lightmap remap array
 int Num_lightmap_infos_read = 0;
+#ifdef __DREAMCAST__
+static std::vector<uint16_t> LightmapInfoRemap; // only while loading a level
+
+// Levels have the infos of a room's lightmaps all over the place. Numbers those of each room in turn, so that drawing and
+// lighting a few rooms uses little memory.
+static void SortLightmapInfos() {
+  std::vector<uint16_t> handles;
+  for (uint16_t handle : LightmapInfoRemap) {
+    if (handle != BAD_LMI_INDEX)
+      handles.push_back(handle);
+  }
+  if (handles.empty())
+    return;
+  std::sort(handles.begin(), handles.end());
+  handles.erase(std::unique(handles.begin(), handles.end()), handles.end());
+
+  std::vector<uint16_t> renumbered(handles.back() + 1, BAD_LMI_INDEX);
+  size_t n = 0;
+  auto renumber = [&](uint16_t &handle) {
+    if (handle >= renumbered.size())
+      return;
+    if (renumbered[handle] == BAD_LMI_INDEX)
+      renumbered[handle] = handles[n++];
+    handle = renumbered[handle];
+  };
+  for (int r = 0; r <= Highest_room_index; r++) {
+    for (int f = 0; Rooms[r].used && f < Rooms[r].num_faces; f++)
+      renumber(Rooms[r].faces[f].lmi_handle);
+  }
+  for (uint16_t &handle : LightmapInfoRemap)
+    renumber(handle);
+
+  std::vector<lightmap_info> infos(renumbered.size());
+  for (uint16_t handle : handles)
+    infos[handle] = LightmapInfo[handle];
+  for (uint16_t handle : handles) {
+    LightmapInfo[renumbered[handle]] = infos[handle];
+    SetLightmapOf(renumbered[handle], infos[handle].lm_handle);
+  }
+}
+#else
 uint16_t LightmapInfoRemap[MAX_LIGHTMAP_INFOS];
+#endif
 
 // Arrays for mapping saved data to the current data
-int16_t texture_xlate[MAX_TEXTURES];
+int16_t texture_xlate[MAX_TEXTURES] VM_BSS;
 int16_t door_xlate[MAX_DOORS];
 int16_t generic_xlate[MAX_OBJECT_IDS];
 
@@ -1681,6 +1726,9 @@ int ReadObject(CFILE *ifile, object *objp, int handle, int fileversion) {
   // Set the name
   if (tempname[0]) {
     objp->name = mem_strdup(tempname);
+#ifdef __DREAMCAST__
+    ObjNameChanged(objp);
+#endif
   }
 
   // Update checksum
@@ -1792,7 +1840,7 @@ int ReadObject(CFILE *ifile, object *objp, int handle, int fileversion) {
       int submodel_changed = 0;
       num_faces = cf_ReadShort(ifile);
 
-      if (num_faces != objp->lm_object.num_faces[i]) {
+      if (model_changed || num_faces != objp->lm_object.num_faces[i]) {
         submodel_changed = 1;
         clear_lightmaps = 1;
       }
@@ -1820,6 +1868,10 @@ int ReadObject(CFILE *ifile, object *objp, int handle, int fileversion) {
               vector tvec;
               cf_ReadVector(ifile, &tvec);
             }
+#ifdef __DREAMCAST__
+            cfseek(ifile, 2 * 3 * sizeof(float), SEEK_CUR);
+          }
+#else
             cf_ReadVector(ifile, &fp->rvec);
             cf_ReadVector(ifile, &fp->uvec);
           } else {
@@ -1828,6 +1880,7 @@ int ReadObject(CFILE *ifile, object *objp, int handle, int fileversion) {
             fp->rvec.x() = 1;
             fp->uvec.y() = 1;
           }
+#endif
 
           num_verts = cf_ReadByte(ifile);
           if (num_verts == fp->num_verts) {
@@ -1959,10 +2012,20 @@ int ReadFace(CFILE *ifile, face *fp, int version) {
 
   // Read uvls, and adjust alpha settings
   int alphaed = 0;
+#ifdef __DREAMCAST__
+  float base_u = 0, base_v = 0;
+#endif
 
   for (i = 0; i < fp->num_verts; i++) {
-    fp->face_uvls[i].u = cf_ReadFloat(ifile);
-    fp->face_uvls[i].v = cf_ReadFloat(ifile);
+    float u = cf_ReadFloat(ifile);
+    float v = cf_ReadFloat(ifile);
+#ifdef __DREAMCAST__
+    // Textures repeat, so keep the numbers small. Then they need less precision.
+    if (i == 0)
+      base_u = std::floor(u), base_v = std::floor(v);
+    u -= base_u, v -= base_v;
+#endif
+    fp->face_uvls[i].SetTexture(u, v);
 
     if (version < 56) {
       // Read old lrgb stuff
@@ -2103,6 +2166,30 @@ int ReadFace(CFILE *ifile, face *fp, int version) {
         uint8_t type = cf_ReadByte(ifile);
         uint8_t num = cf_ReadByte(ifile);
 
+#ifdef __DREAMCAST__
+        if (version >= 117) {
+          smooth = cf_ReadByte(ifile);
+          if (smooth)
+            num_smooth_verts = cf_ReadByte(ifile);
+        }
+        constexpr int MAX_LIGHTS = 8;
+        if (Detail_settings.Specular_lighting && type == SFT_SPECULAR && num <= MAX_LIGHTS &&
+            num_smooth_verts <= MAX_VERTS_PER_FACE) {
+          vector centers[MAX_LIGHTS];
+          uint16_t colors[MAX_LIGHTS];
+          static vector vertnorms[MAX_VERTS_PER_FACE];
+          for (i = 0; i < num; i++) {
+            cf_ReadVector(ifile, &centers[i]);
+            colors[i] = cf_ReadShort(ifile);
+          }
+          for (i = 0; i < num_smooth_verts; i++)
+            cf_ReadVector(ifile, &vertnorms[i]);
+          fp->special_handle = DC_AddHighlights(num, centers, colors, num_smooth_verts == fp->num_verts ? vertnorms : nullptr,
+                                                num_smooth_verts);
+        } else {
+          cfseek(ifile, num * (3 * sizeof(float) + sizeof(int16_t)) + num_smooth_verts * 3 * sizeof(float), SEEK_CUR);
+        }
+#else
         if (version >= 117) {
           // Read if smoothed
           smooth = cf_ReadByte(ifile);
@@ -2132,6 +2219,7 @@ int ReadFace(CFILE *ifile, face *fp, int version) {
             SpecialFaces[fp->special_handle].vertnorms[i] = vertnorm;
           }
         }
+#endif
       }
     }
   }
@@ -2387,8 +2475,12 @@ void ReadCompressionShort(CFILE *fp, uint16_t *vals, int total) {
   uint8_t compressed = cf_ReadByte(fp);
 
   if (compressed == 0) {
+#ifdef __DREAMCAST__ // lightmaps are read again while playing
+    cf_ReadBytes(reinterpret_cast<uint8_t *>(vals), total * sizeof(*vals), fp);
+#else
     for (int i = 0; i < total; i++)
       vals[i] = cf_ReadShort(fp);
+#endif
 
     return;
   }
@@ -2414,6 +2506,75 @@ void ReadCompressionShort(CFILE *fp, uint16_t *vals, int total) {
       Int3(); // bad compression run
   }
 }
+
+#ifdef __DREAMCAST__
+static std::string Level_file; // the current level
+
+// Reads a part of the level's file again while playing. There may be a disc error, which throws.
+template <typename F> static bool ReadLevelFileAgain(uint32_t position, F read) {
+  CFILE *fp = cfopen(Level_file, "rb");
+  if (!fp)
+    return false;
+  bool ok = true;
+  try {
+    cfseek(fp, position, SEEK_SET);
+    read(fp);
+  } catch (cfile_error *cfe) {
+    LOG_ERROR.printf("Error reading %s again: %s", Level_file.c_str(), cfe->msg);
+    ok = false;
+  }
+  cfclose(fp);
+  return ok;
+}
+
+static bool ReadLightmapAgain(int handle, uint16_t *data) {
+  const bms_lightmap &lm = GameLightmaps[handle];
+  return ReadLevelFileAgain(lm.source,
+                            [&](CFILE *fp) { ReadCompressionShort(fp, data, lm.width * lm.height); });
+}
+
+// The lights which volumes of a room cast on objects. In the largest level they are 7 MB, but those of a few rooms are
+// needed at once, so there they are read when an object is drawn.
+constexpr int MAX_FACES_FOR_VOLUME_LIGHTS = 69000;
+constexpr float VOLUME_LIGHTS_KEEP_TIME = 10.0f; // seconds
+static bool Read_volume_lights_later = false;
+
+static void SkipCompressionByte(CFILE *fp, int total) {
+  if (cf_ReadByte(fp) == 0) {
+    cfseek(fp, total, SEEK_CUR);
+    return;
+  }
+  for (int count = 0; count < total;) {
+    const uint8_t command = cf_ReadByte(fp);
+    cf_ReadByte(fp);
+    count += command == 0 ? 1 : command;
+  }
+}
+
+void ReadVolumeLights(room *rp) {
+  const float now = timer_GetTime();
+  if (!rp->volume_lights) {
+    for (int i = 0; i <= Highest_room_index; i++) {
+      room &other = Rooms[i];
+      if (other.used && other.volume_source && other.volume_lights &&
+          now - other.volume_last_used > VOLUME_LIGHTS_KEEP_TIME) {
+        mem_free(other.volume_lights);
+        other.volume_lights = nullptr;
+      }
+    }
+    const int size = rp->volume_width * rp->volume_height * rp->volume_depth;
+    auto *lights = mem_rmalloc<uint8_t>(size);
+    if (lights && !ReadLevelFileAgain(rp->volume_source,
+                                      [&](CFILE *fp) { ReadCompressionByte(fp, lights, size); })) {
+      mem_free(lights);
+      lights = nullptr;
+      rp->volume_source = 0; // do without, rather than trying again in each frame
+    }
+    rp->volume_lights = lights;
+  }
+  rp->volume_last_used = now;
+}
+#endif
 
 // Reads a room from a disk file
 // Parameters:	ifile - file to read from
@@ -2558,6 +2719,12 @@ int ReadRoom(CFILE *ifile, room *rp, int version) {
 
       int size = w * h * d;
 
+#ifdef __DREAMCAST__
+      if (size && Read_volume_lights_later) {
+        rp->volume_source = cftell(ifile);
+        SkipCompressionByte(ifile, size);
+      } else {
+#endif
       if (size) {
 
         rp->volume_lights = mem_rmalloc<uint8_t>(size);
@@ -2566,6 +2733,9 @@ int ReadRoom(CFILE *ifile, room *rp, int version) {
         rp->volume_lights = nullptr;
 
       ReadCompressionByte(ifile, rp->volume_lights, w * h * d);
+#ifdef __DREAMCAST__
+      }
+#endif
 
       rp->volume_width = w;
       rp->volume_height = h;
@@ -2704,13 +2874,25 @@ void ReadNewLightmapChunk(CFILE *fp, int version) {
 
     lightmap_remap[i] = lm_handle;
     uint16_t *data = (uint16_t *)lm_data(lm_handle);
+#ifdef __DREAMCAST__
+    GameLightmaps[lm_handle].source = cftell(fp);
+#endif
     ReadCompressionShort(fp, data, w * h);
+#ifdef __DREAMCAST__
+    // All of them together don't fit in main memory
+    rend_PreUploadTextureToCard(lm_handle, MAP_TYPE_LIGHTMAP);
+#endif
   }
 
   nummaps = cf_ReadInt(fp);
 
   Num_lightmap_infos_read = nummaps;
   ASSERT(nummaps < MAX_LIGHTMAP_INFOS);
+#ifdef __DREAMCAST__
+  if (nummaps >= MAX_LIGHTMAP_INFOS)
+    Error("This level has too many lightmaps (%d)", nummaps);
+  LightmapInfoRemap.resize(nummaps);
+#endif
 
   for (i = 0; i < nummaps; i++) {
     int w, h, lmi;
@@ -2733,7 +2915,7 @@ void ReadNewLightmapChunk(CFILE *fp, int version) {
       lmi = AllocLightmapInfo(w, h, type, false);
       ASSERT(lmi != BAD_LMI_INDEX);
       LightmapInfoRemap[i] = lmi;
-      LightmapInfo[lmi].lm_handle = lightmap_remap[remap_handle];
+      SetLightmapOf(lmi, lightmap_remap[remap_handle]);
     }
 
     if (version >= 91) {
@@ -2759,8 +2941,10 @@ void ReadNewLightmapChunk(CFILE *fp, int version) {
       LightmapInfo[lmi].xspacing = xspacing;
       LightmapInfo[lmi].yspacing = yspacing;
 
+#ifndef __DREAMCAST__ // see GetLightmapGeometry()
       LightmapInfo[lmi].upper_left = ul;
       LightmapInfo[lmi].normal = norm;
+#endif
     }
   }
 
@@ -2787,6 +2971,11 @@ void ReadLightmapChunk(CFILE *fp, int version) {
   nummaps = cf_ReadInt(fp);
   Num_lightmap_infos_read = nummaps;
   ASSERT(nummaps < MAX_LIGHTMAP_INFOS);
+#ifdef __DREAMCAST__
+  if (nummaps >= MAX_LIGHTMAP_INFOS)
+    Error("This level has too many lightmaps (%d)", nummaps);
+  LightmapInfoRemap.resize(nummaps);
+#endif
 
   for (i = 0; i < nummaps; i++) {
 
@@ -2828,8 +3017,10 @@ void ReadLightmapChunk(CFILE *fp, int version) {
     vector v;
 
     cf_ReadVector(fp, &v);
+#ifndef __DREAMCAST__ // see GetLightmapGeometry()
     if (!Dedicated_server)
       LightmapInfo[lmi].upper_left = v;
+#endif
 
     if (version < 58) // Don't read centers anymore
     {
@@ -2839,10 +3030,13 @@ void ReadLightmapChunk(CFILE *fp, int version) {
     }
     if (version >= 59) {
       cf_ReadVector(fp, &v);
+#ifndef __DREAMCAST__
       if (!Dedicated_server)
         LightmapInfo[lmi].normal = v;
-    } else
+    } else {
       LightmapInfo[lmi].normal = vector::id(2);
+#endif
+    }
 
     uint16_t *data;
 
@@ -3048,6 +3242,9 @@ void ReadBOAChunk(CFILE *fp, int version) {
     BOA_vis_checksum = 0;
 
   max_rooms = cf_ReadInt(fp);
+#ifdef __DREAMCAST__
+  BOA_Array.Resize(std::max(max_rooms, Highest_room_index + MAX_BOA_TERRAIN_REGIONS) + 2);
+#endif
 
   if (version < 62) {
     cfseek(fp, sizeof(int16_t) * max_rooms * max_rooms, SEEK_CUR);
@@ -3126,13 +3323,16 @@ void ReadRoomAABBChunk(CFILE *fp, int version) {
       ASSERT(Rooms[i].num_faces == n_faces);
 
       for (j = 0; j < Rooms[i].num_faces; j++) {
-        Rooms[i].faces[j].min_xyz.x() = cf_ReadFloat(fp);
-        Rooms[i].faces[j].min_xyz.y() = cf_ReadFloat(fp);
-        Rooms[i].faces[j].min_xyz.z() = cf_ReadFloat(fp);
+        vector corner;
+        corner.x() = cf_ReadFloat(fp);
+        corner.y() = cf_ReadFloat(fp);
+        corner.z() = cf_ReadFloat(fp);
+        Rooms[i].faces[j].min_xyz = corner;
 
-        Rooms[i].faces[j].max_xyz.x() = cf_ReadFloat(fp);
-        Rooms[i].faces[j].max_xyz.y() = cf_ReadFloat(fp);
-        Rooms[i].faces[j].max_xyz.z() = cf_ReadFloat(fp);
+        corner.x() = cf_ReadFloat(fp);
+        corner.y() = cf_ReadFloat(fp);
+        corner.z() = cf_ReadFloat(fp);
+        Rooms[i].faces[j].max_xyz = corner;
       }
 
       BOA_AABB_ROOM_checksum[i] = cf_ReadInt(fp);
@@ -3176,6 +3376,9 @@ void ReadRoomAABBChunk(CFILE *fp, int version) {
       BOA_AABB_ROOM_checksum[i] = 0; // Not used
     }
   }
+#ifdef __DREAMCAST__
+  StorePortalExtents();
+#endif
 }
 
 void ReadMatcenChunk(CFILE *fp, int version) {
@@ -3654,6 +3857,68 @@ bool LoadLevelInfo(const std::filesystem::path &filename, level_info &info) {
 
 extern bool Disable_editor_rendering;
 
+// Frees the lightmaps from the level file which no face uses, and corrects the counts of the rest.
+// Returns whether none of those that are shared is 128 wide or high.
+static bool FreeUnusedLightmaps() {
+  bool no_128s = true;
+  uint8_t *lightmap_spoken_for = mem_rmalloc<uint8_t>(MAX_LIGHTMAPS);
+#ifdef __DREAMCAST__
+  int num_infos = 0;
+  for (int i = 0; i < Num_lightmap_infos_read; i++)
+    num_infos = std::max(num_infos, LightmapInfoRemap[i] + 1);
+#else
+  const int num_infos = MAX_LIGHTMAP_INFOS;
+#endif
+  uint8_t *free_lightmap_info = mem_rmalloc<uint8_t>(num_infos);
+  ASSERT(lightmap_spoken_for);
+  memset(lightmap_spoken_for, 0, MAX_LIGHTMAPS);
+
+  ASSERT(free_lightmap_info);
+  memset(free_lightmap_info, 0, num_infos);
+
+  for (int i = 0; i < Num_lightmap_infos_read; i++) {
+    int index = LightmapInfoRemap[i];
+
+    if (LightmapInfo[index].used == 1) {
+      free_lightmap_info[index] = 1;
+
+      GameLightmaps[LightmapInfo[index].lm_handle].used++;
+      lightmap_spoken_for[LightmapInfo[index].lm_handle] = 1;
+    } else if (LightmapInfo[index].used > 1) {
+      LightmapInfo[index].used--;
+
+      // Increase to account for shared
+      GameLightmaps[LightmapInfo[index].lm_handle].used++;
+      lightmap_spoken_for[LightmapInfo[index].lm_handle] = 1;
+
+      if (LightmapInfo[index].width == 128 || LightmapInfo[index].height == 128)
+        no_128s = false;
+    }
+  }
+
+  // Decrease to account for basic allocation
+  for (int i = 0; i < MAX_LIGHTMAPS; i++) {
+    if (lightmap_spoken_for[i])
+      GameLightmaps[i].used--;
+  }
+  for (int i = 0; i < num_infos; i++) {
+    if (free_lightmap_info[i])
+      FreeLightmapInfo(i);
+  }
+
+  mem_free(lightmap_spoken_for);
+  mem_free(free_lightmap_info);
+#ifdef __DREAMCAST__
+  LightmapInfoRemap = {};
+#endif
+  Num_lightmap_infos_read = 0;
+  return no_128s;
+}
+
+#ifdef __DREAMCAST__
+bool Level_too_large = false;
+#endif
+
 #define LEVEL_LOADED_PCT_CALC (filelen) ? (float)(chunk_size + chunk_start) / (float)filelen : 0.0f
 // Load a level file
 // Returns 1 if file read ok, else 0
@@ -3677,6 +3942,11 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
     retval = 0;
     goto end_loadlevel;
   }
+
+#ifdef __DREAMCAST__
+  Level_file = filename;
+  lm_ReadSource = ReadLightmapAgain;
+#endif
 
   try { // catch cfile errors
 
@@ -3789,14 +4059,27 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
 
         num_rooms = cf_ReadInt(ifile);
 
-        extern void RoomMemInit(int nverts, int nfaces, int nfaceverts, int nportals); // MOVE TO HEADER FILE
+        extern bool RoomMemInit(int nverts, int nfaces, int nfaceverts, int nportals); // MOVE TO HEADER FILE
         if (version >= 85) {
           int nverts, nfaces, nfaceverts, nportals;
           nverts = cf_ReadInt(ifile);
           nfaces = cf_ReadInt(ifile);
           nfaceverts = cf_ReadInt(ifile);
           nportals = cf_ReadInt(ifile);
-          RoomMemInit(nverts, nfaces, nfaceverts, nportals);
+#ifdef __DREAMCAST__
+          Read_volume_lights_later = nfaces > MAX_FACES_FOR_VOLUME_LIGHTS;
+#endif
+          if (!RoomMemInit(nverts, nfaces, nfaceverts, nportals)) {
+            LOG_ERROR << "Not enough memory for the rooms";
+#ifdef __DREAMCAST__
+            Level_too_large = true;
+#endif
+            if (version >= 34 && !Dedicated_server)
+              FreeUnusedLightmaps(); // they come before the rooms
+            cfclose(ifile);
+            retval = 0;
+            goto end_loadlevel;
+          }
         } else
           RoomMemInit(0, 0, 0, 0); // 0 means we don't know how much memory we need
 
@@ -3818,6 +4101,24 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
         Highest_room_index = roomnum;
         ASSERT(Highest_room_index < MAX_ROOMS);
 
+#ifdef __DREAMCAST__
+        {
+          vector min{}, max{};
+          bool first = true;
+          for (int r = 0; r <= Highest_room_index; r++) {
+            for (int v = 0; Rooms[r].used && v < Rooms[r].num_verts; v++) {
+              const vector &vert = Rooms[r].verts[v];
+              if (first)
+                min = max = vert;
+              first = false;
+              min = {std::min(min.x(), vert.x()), std::min(min.y(), vert.y()), std::min(min.z(), vert.z())};
+              max = {std::max(max.x(), vert.x()), std::max(max.y(), vert.y()), std::max(max.z(), vert.z())};
+            }
+          }
+          Face_extent_range.Set(min, max);
+        }
+        SortLightmapInfos();
+#endif
       } else if (ISCHUNK(CHUNK_ROOM_WIND)) {
         int num_rooms = cf_ReadInt(ifile);
 
@@ -3847,6 +4148,7 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
           ASSERT(already_loaded[objnum] == 0);
 
           already_loaded[objnum] = 1;
+          ObjReserve(objnum);
           Objects[objnum].handle = handle;
         }
       } else if (ISCHUNK(CHUNK_OBJECTS)) {
@@ -3864,6 +4166,7 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
             handle = i + HANDLE_COUNT_INCREMENT;
           }
 
+          ObjReserve(objnum);
           ReadObject(ifile, &Objects[objnum], handle, version);
 
           // Link the object into the mine
@@ -3931,11 +4234,13 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
         ReadNewLightmapChunk(ifile, version);
       } else if (ISCHUNK(CHUNK_ALIFE_DATA)) {
         ReadALifeChunk(ifile, version);
+#ifndef __DREAMCAST__ // Takes up to 1 MB, and is only used by a key for debugging
       } else if (ISCHUNK(CHUNK_NEW_BSP)) {
         InitDefaultBSP();
 
         BSPChecksum = cf_ReadInt(ifile);
         LoadBSPNode(ifile, &MineBSP.root);
+#endif
       } else if (ISCHUNK(CHUNK_TERRAIN_SOUND)) {
         int n_bands = cf_ReadInt(ifile);
         for (int b = 0; b < n_bands; b++) {
@@ -4121,46 +4426,7 @@ int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int)) {
   // share 1 lightmap
 
   if (version >= 34 && !Dedicated_server) {
-    uint8_t *lightmap_spoken_for = mem_rmalloc<uint8_t>(MAX_LIGHTMAPS);
-    uint8_t *free_lightmap_info = mem_rmalloc<uint8_t>(MAX_LIGHTMAP_INFOS);
-    ASSERT(lightmap_spoken_for);
-    memset(lightmap_spoken_for, 0, MAX_LIGHTMAPS);
-
-    ASSERT(free_lightmap_info);
-    memset(free_lightmap_info, 0, MAX_LIGHTMAP_INFOS);
-
-    for (i = 0; i < Num_lightmap_infos_read; i++) {
-      int index = LightmapInfoRemap[i];
-
-      if (LightmapInfo[index].used == 1) {
-        free_lightmap_info[index] = 1;
-
-        GameLightmaps[LightmapInfo[index].lm_handle].used++;
-        lightmap_spoken_for[LightmapInfo[index].lm_handle] = 1;
-      } else if (LightmapInfo[index].used > 1) {
-        LightmapInfo[index].used--;
-
-        // Increase to account for shared
-        GameLightmaps[LightmapInfo[index].lm_handle].used++;
-        lightmap_spoken_for[LightmapInfo[index].lm_handle] = 1;
-
-        if (LightmapInfo[index].width == 128 || LightmapInfo[index].height == 128)
-          no_128s = false;
-      }
-    }
-
-    // Decrease to account for basic allocation
-    for (i = 0; i < MAX_LIGHTMAPS; i++) {
-      if (lightmap_spoken_for[i])
-        GameLightmaps[i].used--;
-    }
-    for (i = 0; i < MAX_LIGHTMAP_INFOS; i++) {
-      if (free_lightmap_info[i])
-        FreeLightmapInfo(i);
-    }
-
-    mem_free(lightmap_spoken_for);
-    mem_free(free_lightmap_info);
+    no_128s = FreeUnusedLightmaps();
   }
 
   VerifyObjectList();
@@ -4277,8 +4543,10 @@ int WriteObject(CFILE *ofile, object *objp) {
           ASSERT(LightmapInfoRemap[fp->lmi_handle] != BAD_LMI_INDEX);
           cf_WriteShort(ofile, (uint16_t)LightmapInfoRemap[fp->lmi_handle]);
 
+#ifndef __DREAMCAST__ // levels are never saved there
           cf_WriteVector(ofile, &fp->rvec);
           cf_WriteVector(ofile, &fp->uvec);
+#endif
 
           cf_WriteByte(ofile, fp->num_verts);
 
@@ -4996,8 +5264,12 @@ void WriteLightmapChunk(CFILE *fp) {
       cf_WriteByte(fp, LightmapInfo[i].xspacing);
       cf_WriteByte(fp, LightmapInfo[i].yspacing);
 
+#ifdef __DREAMCAST__
+      Error("Can't save levels"); // Only the editor does that. The rest of the lightmap info isn't kept.
+#else
       cf_WriteVector(fp, &LightmapInfo[i].upper_left);
       cf_WriteVector(fp, &LightmapInfo[i].normal);
+#endif
     }
   }
 
@@ -5052,6 +5324,7 @@ void WritePlayerStarts(CFILE *outfile) {
 }
 
 #include "editor/ebnode.h"
+#include "renderer.h"
 
 // Save a level file
 // Returns 1 if file saved ok, else 0
@@ -5392,7 +5665,7 @@ void AlmostPageInSound(int id) {
     return;
 
   // Check if the sample data is already loaded
-  if (SoundFiles[id].sample_16bit != nullptr || SoundFiles[id].sample_8bit != nullptr || sound_counted[id])
+  if (SoundFiles[id].has_data() || sound_counted[id])
     return;
   sound_counted[id] = 1;
   need_to_page_num++;
@@ -5618,7 +5891,7 @@ void AlmostPageInGeneric(int id) {
   // Try and load the various wb sounds
   int j;
   if (objinfopointer->static_wb) {
-    for (i = 0; i < MAX_WBS_PER_OBJ; i++) {
+    for (i = 0; i < objinfopointer->num_static_wb; i++) {
       for (j = 0; j < MAX_WB_FIRING_MASKS; j++) {
         if (objinfopointer->static_wb[i].fm_fire_sound_index[j] != SOUND_NONE_INDEX) {
           AlmostPageInSound(objinfopointer->static_wb[i].fm_fire_sound_index[j]);
@@ -5651,7 +5924,7 @@ void AlmostPageInGeneric(int id) {
     // Automatically include laser
     AlmostPageInWeapon(LASER_INDEX);
 
-    for (i = 0; i < MAX_WBS_PER_OBJ; i++) {
+    for (i = 0; i < objinfopointer->num_static_wb; i++) {
       for (j = 0; j < MAX_WB_GUNPOINTS; j++) {
         if (objinfopointer->static_wb[i].gp_weapon_index[j] != LASER_INDEX) {
           AlmostPageInWeapon(objinfopointer->static_wb[i].gp_weapon_index[j]);

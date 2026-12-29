@@ -1199,8 +1199,13 @@ void joystick_settings_dialog() {
   y += 30;
   ddio_ff_GetInfo(&ff_found, nullptr);
   if (ff_found) {
+#ifdef __DREAMCAST__
+    sheet->NewGroup("Rumble pack", 210, y);
+    ff_enabled = sheet->AddLongCheckBox("Rumble", ForceIsEnabled());
+#else
     sheet->NewGroup(TXT_TITLE_FORCEFEEDBACK, 210, y);
     ff_enabled = sheet->AddLongCheckBox(TXT_CFG_FFENABLED, ForceIsEnabled());
+#endif
     ff_auto_center_support = ddio_ffjoy_SupportAutoCenter(kJoy1);
     if (ff_auto_center_support) {
       // force feedback joystick supports autocentering
@@ -1209,7 +1214,11 @@ void joystick_settings_dialog() {
     }
     curpos = (int16_t)(ForceGetGain() * 50.0f);
     slider_set.type = SLIDER_UNITS_PERCENT;
+#ifdef __DREAMCAST__
+    ff_gain = sheet->AddSlider("Strength", 50, curpos, &slider_set);
+#else
     ff_gain = sheet->AddSlider(TXT_CFG_FORCEGAIN, 50, curpos, &slider_set);
+#endif
   }
   wnd.Open();
   do {
@@ -1223,6 +1232,9 @@ void joystick_settings_dialog() {
   } while (res != UID_OK && res != UID_CANCEL);
   if (res == UID_OK) {
     float f_temp;
+#ifdef __DREAMCAST__
+    bool try_out = false;
+#endif
 
     Current_pilot.read_controller = (*joy_enabled) ? READF_JOY : 0;
     for (i = 0; i < N_JOY_AXIS; i++) {
@@ -1239,6 +1251,9 @@ void joystick_settings_dialog() {
     if (ff_enabled) {
       if (*ff_enabled) {
         ForceEnable();
+#ifdef __DREAMCAST__
+        try_out = true;
+#endif
       } else {
         ForceDisable();
       }
@@ -1251,9 +1266,13 @@ void joystick_settings_dialog() {
       }
     }
     if (ff_gain) {
-      f_temp = (*ff_gain) * 0.5f;
+      f_temp = (*ff_gain) / 50.0f;
       ForceSetGain(f_temp);
     }
+#ifdef __DREAMCAST__
+    if (try_out) // to feel how strong it is now
+      ForceEffectsPlay(FORCE_TEST_FORCE, nullptr, static_cast<int *>(nullptr));
+#endif
   }
   wnd.Close();
   wnd.Destroy();
@@ -1421,9 +1440,14 @@ void CtlConfig(int mode) {
   cfg_cb_data.wpncfg = &wpncfg;
   cfg_cb_data.curcfg = nullptr;
   menu.AddSimpleOption(UID_CANCEL, TXT_GEN_EXIT);
+#ifdef __DREAMCAST__
+  constexpr int DEFAULT_PAGE = IDV_CCONFIG;
+#else
+  constexpr int DEFAULT_PAGE = IDV_KCONFIG;
+#endif
   menu.SetCurrentOption((mode == CTLCONFIG_WPNSEL)       ? IDV_WPNSEL
                         : (mode == CTLCONFIG_CONTROLLER) ? IDV_CCONFIG
-                                                         : IDV_KCONFIG);
+                                                         : DEFAULT_PAGE);
   menu.SetOnOptionSwitchCB(CtlConfigSwitchCB, (void *)&cfg_cb_data);
 
   //	if(mode==CTLCONFIG_CONTROLLER) {

@@ -223,6 +223,12 @@ bool cf_IsFileInHog(const std::filesystem::path &filename, const std::filesystem
 // Returns: 0 if error, else library handle that can be used to close the library
 int cf_OpenLibrary(const std::filesystem::path &libname);
 
+#ifdef __DREAMCAST__
+// Finds the library a file would be read from, without opening it. Returns its path, or null if there is none. Size is that
+// of the file.
+const char *cf_FindInLibraries(const char *filename, uint32_t *size);
+#endif
+
 // Closes a library file.
 // Parameters:  handle: the handle returned by cf_OpenLibrary()
 void cf_CloseLibrary(int handle);

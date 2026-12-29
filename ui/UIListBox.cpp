@@ -694,6 +694,16 @@ void UIListBox::OnDraw() {
   ui_ResetTextClip();
 }
 
+#ifdef __DREAMCAST__
+// A new press at the end of the list leaves it. Holding the button down stops there.
+bool UIListBox::UsesArrow(int key) {
+  if (key != KEY_UP && key != KEY_DOWN)
+    return false;
+  const bool at_end = key == KEY_UP ? m_SelectedIndex <= 0 : m_SelectedIndex >= m_NumItems - 1;
+  return !at_end || !UI_input.key_first_press;
+}
+#endif
+
 //	behavior when key is pressed.
 void UIListBox::OnKeyDown(int key) {
   if (key == KEY_UP) {

@@ -64,7 +64,7 @@
 
 IDMFC *DMFCBase = nullptr;
 static IDmfcStats *dstat = nullptr;
-static object *dObjects;
+static object_table dObjects;
 static player *dPlayers;
 
 #define SPID_HYPERINFO 0

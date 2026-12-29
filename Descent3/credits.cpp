@@ -129,10 +129,13 @@ static chunked_bitmap Credits_bm;
 void Credits_Render(std::vector<creditline>::iterator credit, std::vector<creditline>::iterator end, float pixels_in);
 
 static bool Credits_IsKeyPressed() {
-  if (ddio_KeyInKey())
-    return true;
-
-  return false;
+  const int key = ddio_KeyInKey();
+#ifdef __DREAMCAST__
+  // Scrolls faster
+  if (key == KEY_DOWN)
+    return false;
+#endif
+  return key != 0;
 }
 
 // Parses a credit line
@@ -246,16 +249,17 @@ void Credits_Display() {
   // Load background image
   int bm_handle = bm_AllocLoadFileBitmap("CreditsBackground.tga", 0);
 
-  if (bm_handle < 0) {
+  // The demo doesn't have it
+  const bool have_background = bm_handle >= 0;
+  if (have_background) {
+    if (!bm_CreateChunkedBitmap(bm_handle, &Credits_bm)) {
+      Error("Failed to slice up credits screen!");
+    }
+
+    bm_FreeBitmap(bm_handle);
+  } else {
     LOG_WARNING << "Failed to load background credit screen!";
-    return;
   }
-
-  if (!bm_CreateChunkedBitmap(bm_handle, &Credits_bm)) {
-    Error("Failed to slice up credits screen!");
-  }
-
-  bm_FreeBitmap(bm_handle);
 
   // start up the music
   D3MusicStart("credits.omf");
@@ -276,7 +280,8 @@ void Credits_Display() {
   if (!Credits_LoadCredits("gamecredits.txt", credit_lines) || !Credits_LoadCredits("oscredits.txt", credit_lines)) {
     LOG_WARNING << "There was an error loading game credits!";
     // Free bitmaps
-    bm_DestroyChunkedBitmap(&Credits_bm);
+    if (have_background)
+      bm_DestroyChunkedBitmap(&Credits_bm);
 
     // end the music.
     D3MusicStop();
@@ -284,6 +289,10 @@ void Credits_Display() {
 
     return;
   }
+
+#ifdef __DREAMCAST__
+  Credits_LoadCredits("dreamcastcredits.txt", credit_lines);
+#endif
 
   // End directive to be sure
   cur_credit.type = CLTYPE_END;
@@ -300,7 +309,10 @@ void Credits_Display() {
   // Now show these guys
   while (credit != credit_lines.end()) {
     StartFrame(0, 0, Game_window_w, Game_window_h);
-    rend_DrawChunkedBitmap(&Credits_bm, 0, 0, 255);
+    if (have_background)
+      rend_DrawChunkedBitmap(&Credits_bm, 0, 0, 255);
+    else
+      rend_ClearScreen(GR_BLACK);
     Credits_Render(credit, credit_lines.end(), cur_pixel_count);
     EndFrame();
     rend_Flip();
@@ -308,9 +320,14 @@ void Credits_Display() {
     float frametime = timer_GetTime() - last_time;
     last_time = timer_GetTime();
 
-    cur_pixel_count += frametime * CREDIT_PIXELS_PER_SECOND;
+    float speed = CREDIT_PIXELS_PER_SECOND;
+#ifdef __DREAMCAST__
+    if (KEY_STATE(KEY_DOWN))
+      speed *= 12;
+#endif
+    cur_pixel_count += frametime * speed;
 
-    while (cur_pixel_count >= font_height) {
+    while (cur_pixel_count >= font_height && credit != credit_lines.end()) {
       credit++;
       if (credit == credit_lines.end() || credit->type == CLTYPE_END) {
         cur_pixel_count = -1;
@@ -336,7 +353,8 @@ void Credits_Display() {
   }
 
   // Free bitmaps
-  bm_DestroyChunkedBitmap(&Credits_bm);
+  if (have_background)
+    bm_DestroyChunkedBitmap(&Credits_bm);
 
   // end the music.
   D3MusicStop();

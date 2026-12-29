@@ -227,7 +227,11 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstring>
+#include <numeric>
+#include <set>
+#include <vector>
 
 #include "pserror.h"
 #include "ssl_lib.h"
@@ -563,7 +567,7 @@ int FindSoundName(const char *name) {
   ASSERT(name != nullptr);
 
   for (i = 0; i < MAX_SOUNDS; i++)
-    if (Sounds[i].used && !stricmp(name, Sounds[i].name))
+    if (Sounds[i].used && SameName(name, Sounds[i].name))
       return i;
 
   return -1;
@@ -578,7 +582,17 @@ int LoadSound(char *filename) {
   return sound_handle;
 }
 
+#ifdef __DREAMCAST__
+// Changes all indices of sounds at once
+static void RemapAllSoundObjects(const std::vector<int16_t> &map);
+#endif
+
 void RemapSounds() {
+#ifdef __DREAMCAST__
+  // Going through everything for each sound would take seconds, so note where each one goes and do that once
+  std::vector<int16_t> map(MAX_SOUNDS);
+  std::iota(map.begin(), map.end(), 0);
+#endif
   // Loop through the static sounds and move them to the correct slots
   for (int i = 0; i < NUM_STATIC_SOUNDS; i++) {
 
@@ -595,17 +609,88 @@ void RemapSounds() {
         sound_info tsound = Sounds[i];
         Sounds[i] = Sounds[cur_index];
         Sounds[cur_index] = tsound;
+#ifdef __DREAMCAST__
+        for (int16_t &to : map)
+          to = to == i ? cur_index : to == cur_index ? i : to;
+#else
         RemapAllSoundObjects(i, MAX_SOUNDS);
         RemapAllSoundObjects(cur_index, i);
         RemapAllSoundObjects(MAX_SOUNDS, cur_index);
+#endif
       } else { // slot is unused, so just take it
         Sounds[i] = Sounds[cur_index];
         Sounds[cur_index].used = 0;
+#ifdef __DREAMCAST__
+        std::replace<std::vector<int16_t>::iterator, int16_t>(map.begin(), map.end(), cur_index, i);
+#else
         RemapAllSoundObjects(cur_index, i);
+#endif
       }
     }
   }
+#ifdef __DREAMCAST__
+  RemapAllSoundObjects(map);
+#endif
 }
+
+#ifdef __DREAMCAST__
+static void RemapAllSoundObjects(const std::vector<int16_t> &map) {
+  const auto remap = [&map](auto &index) {
+    if (index >= 0 && index < MAX_SOUNDS)
+      index = map[index];
+  };
+  std::set<const void *> done; // objects can share these
+
+  for (int i = 0; i < MAX_WEAPONS; i++) {
+    if (Weapons[i].used)
+      for (auto &sound : Weapons[i].sounds)
+        remap(sound);
+  }
+
+  for (int i = 0; i < MAX_OBJECT_IDS; i++) {
+    if (!Object_info.Reserved(i))
+      continue;
+    object_info &info = Object_info[i];
+    for (auto &sound : info.sounds)
+      remap(sound);
+    if (info.ai_info && done.insert(info.ai_info).second)
+      for (auto &sound : info.ai_info->sound)
+        remap(sound);
+    if (info.static_wb && done.insert(info.static_wb).second)
+      for (int j = 0; j < info.num_static_wb; j++)
+        for (auto &sound : info.static_wb[j].fm_fire_sound_index)
+          remap(sound);
+    for (int j = 0; info.anim && j < NUM_MOVEMENT_CLASSES; j++) {
+      const anim_entry *anims = &info.anim[j].elem[0];
+      if (done.insert(anims).second)
+        for (int k = 0; k < NUM_ANIMS_PER_CLASS; k++)
+          remap(const_cast<anim_entry &>(anims[k]).anim_sound_index);
+    }
+  }
+
+  for (ship &s : Ships) {
+    for (int j = 0; j < MAX_WBS_PER_OBJ; j++) {
+      remap(s.firing_sound[j]);
+      remap(s.firing_release_sound[j]);
+      for (auto &sound : s.static_wb[j].fm_fire_sound_index)
+        remap(sound);
+    }
+  }
+
+  for (int i = 0; i <= Highest_room_index; i++) {
+    if (Rooms[i].used && (Rooms[i].flags & RF_DOOR) && done.insert(&Doors[Rooms[i].doorway_data->doornum]).second) {
+      door &d = Doors[Rooms[i].doorway_data->doornum];
+      remap(d.open_sound);
+      remap(d.close_sound);
+    }
+  }
+
+  for (int i = 0; i < MAX_TEXTURES; i++) {
+    if (GameTextures[i].used)
+      remap(GameTextures[i].sound);
+  }
+}
+#endif
 
 // goes thru every entity that could possible have a sound index (ie objects, robots, etc)
 // and changes the old index to the new index
@@ -643,7 +728,7 @@ void RemapAllSoundObjects(int old_index, int new_index) {
   // Remaps weapon battery sounds contained by generic objects
   for (i = 0; i < MAX_OBJECT_IDS; i++) {
     if (Object_info[i].static_wb) {
-      for (j = 0; j < MAX_WBS_PER_OBJ; j++) {
+      for (j = 0; j < Object_info[i].num_static_wb; j++) {
         for (k = 0; k < MAX_WB_FIRING_MASKS; k++) {
           if (Object_info[i].static_wb[j].fm_fire_sound_index[k] == old_index) {
             Object_info[i].static_wb[j].fm_fire_sound_index[k] = new_index;
@@ -659,7 +744,8 @@ void RemapAllSoundObjects(int old_index, int new_index) {
       for (j = 0; j < NUM_MOVEMENT_CLASSES; j++) {
         for (k = 0; k < NUM_ANIMS_PER_CLASS; k++) {
           if (Object_info[i].anim[j].elem[k].anim_sound_index == old_index) {
-            Object_info[i].anim[j].elem[k].anim_sound_index = new_index;
+            // Even if others share this entry, as theirs changes as well
+            const_cast<anim_entry &>(Object_info[i].anim[j].elem[k]).anim_sound_index = new_index;
           }
         }
       }

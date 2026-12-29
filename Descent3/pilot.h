@@ -192,6 +192,11 @@
 //	Brings up a window where you can select a pilot to use
 void PilotSelect();
 
+#ifdef __DREAMCAST__
+// There is only one pilot on the console, as typing a name takes a keyboard. Loads it, or creates it the first time.
+void PilotUseConsolePilot();
+#endif
+
 // creates a new pilot (and pilot file)
 // Returns: true on success
 // Pilot: pointer to pilot structure to be filled in with name and filename (should then configure the rest)
@@ -205,6 +210,10 @@ bool PilotCreate(pilot *Pilot, bool dontallowcancel);
 //				true = don't overwrite any existing file, returns error if so
 // Returns: PLT_FILE_*
 int PltWriteFile(pilot *Pilot, bool newpilot = false);
+
+#ifdef __DREAMCAST__
+#define CONSOLE_PILOT_NAME "PLAYER" // until the player chooses one for multiplayer
+#endif
 
 // Reads a Pilot from file
 // Pilot - pointer to structure to fill in...

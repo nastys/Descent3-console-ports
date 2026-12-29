@@ -328,6 +328,7 @@
 #include <cstring>
 #include <cctype>
 
+#include "split_screen.h"
 #include "grdefs.h"
 #include "hud.h"
 #include "game.h"
@@ -411,13 +412,58 @@ static void CorrectHudMessage(char *str);
 ///////////////////////////////////////////////////////////////////////////////
 //	Functions
 
+static int MessageWidth() {
+#ifdef __DREAMCAST__
+  if (SplitActive())
+    return SplitViewWidth();
+#endif
+  return Game_window_w;
+}
+
 //	prints a string onto the debug consle
 static void AddMessageToRollback(char *msg) { HUD_msg_list.add(msg); }
 
 // Adds a single line to the hud message list
 // Returns true if message added, or false if message not (because the previous message was the same)
+#ifdef __DREAMCAST__
+// What the player who isn't being drawn sees on their half of the screen
+static struct {
+  char text[MAX_HUD_MESSAGES][HUD_MESSAGE_LENGTH];
+  int type[MAX_HUD_MESSAGES];
+  ddgr_color color[MAX_HUD_MESSAGES];
+  int count, scroll_offset;
+  float timer;
+} Other_messages;
+
+void SwapHUDMessages() {
+  std::swap(HUD_messages, Other_messages.text);
+  std::swap(HUD_message_type, Other_messages.type);
+  std::swap(HUD_message_color, Other_messages.color);
+  std::swap(Num_hud_messages, Other_messages.count);
+  std::swap(Hud_scroll_offset, Other_messages.scroll_offset);
+  std::swap(Hud_timer, Other_messages.timer);
+}
+#endif
+
+static bool AddLineToList(char *temp_message, ddgr_color color);
 static bool AddLineToHUDMessages(char *temp_message, ddgr_color color = -1);
 bool AddLineToHUDMessages(char *temp_message, ddgr_color color) {
+#ifdef __DREAMCAST__
+  bool added = false;
+  if (MessageAudience() != 1)
+    added = AddLineToList(temp_message, color);
+  if (MessageAudience() != 0) {
+    SwapHUDMessages();
+    added |= AddLineToList(temp_message, color);
+    SwapHUDMessages();
+  }
+  return added;
+#else
+  return AddLineToList(temp_message, color);
+#endif
+}
+
+bool AddLineToList(char *temp_message, ddgr_color color) {
   if (Num_hud_messages > 0 && !strcmp(temp_message, HUD_messages[Num_hud_messages - 1]))
     return 0; // this is the same message as before, don't print it twice!
 
@@ -484,7 +530,7 @@ bool AddMultipleLinesToHUDMessages(char *temp_message, ddgr_color color) {
     p = strtok(nullptr, " ");
     if (p) {
       strcpy(nextword, p);
-      if ((grtext_GetTextLineWidth(thisline) + grtext_GetTextLineWidth(nextword)) > (Game_window_w * .7)) {
+      if ((grtext_GetTextLineWidth(thisline) + grtext_GetTextLineWidth(nextword)) > (MessageWidth() * .7)) {
         auto z = strlen(thisline);
         if (z > 0 && thisline[z - 1] == ' ')
           thisline[z - 1] = '\0';
@@ -677,7 +723,7 @@ bool AddBlinkingHUDMessage(const char *format, ...) {
 // This function takes a HUD messages, ensures it isn't too long, and if it is, it correctly fixes it
 void CorrectHudMessage(char *str) {
   // if (strlen(str)<=(HUD_MESSAGE_LENGTH-1))
-  if (grtext_GetTextLineWidth(str) <= Game_window_w)
+  if (grtext_GetTextLineWidth(str) <= MessageWidth())
     return;
 
   LOG_WARNING.printf("Message '%s' is too long!", str);
@@ -894,6 +940,18 @@ void SendOffHUDInputMessage() {
   Doing_input_message = HUD_MESSAGE_NONE;
   MultiSendRequestTypeIcon(false);
 }
+
+#ifdef __DREAMCAST__
+// Says something to the other players without it being typed letter by letter on the screen
+void SendHUDMessage(const char *text, bool to_team) {
+  StartHUDInputMessage();
+  if (to_team && Team_game)
+    Doing_input_message = HUD_MESSAGE_TEAM;
+  snprintf(HudInputMessage, sizeof(HudInputMessage), "%s", text);
+  HudInputMessageLen = strlen(HudInputMessage);
+  SendOffHUDInputMessage();
+}
+#endif
 
 // Breaks up the input message so that if we overflow it starts on the next line nicely
 // Returns the number of characters in the next line
@@ -1270,6 +1328,9 @@ void ResetHUDMessages() {
   Hud_timer = 0.0f;
   Num_hud_messages = 0;
   Hud_scroll_offset = 0;
+#ifdef __DREAMCAST__
+  Other_messages.count = Other_messages.scroll_offset = 0;
+#endif
   ResetPersistentHUDMessage();
   HUDUnpauseMessages();
 
@@ -1386,6 +1447,15 @@ void AddPersistentHUDMessage(ddgr_color color, int x, int y, float time, int fla
   std::vsnprintf(temp_message, HUD_MESSAGE_LENGTH * 2, fmt, args);
   va_end(args);
 
+#ifdef __DREAMCAST__
+  // These are in the middle of both halves, so what is for one player goes to the others
+  if (SplitActive() && MessageAudience() != -1) {
+    if (strcmp(temp_message, TXT_SPACETOCONT) != 0) // see DrawSplitViews()
+      AddColoredHUDMessage(color, "%s", temp_message);
+    return;
+  }
+#endif
+
   if (Hud_persistent_msg_id != HUD_INVALID_ID) // already one active, so queue the new one
     QueuePersistentHUDMessage(color, x, y, time, flags, sound_index, temp_message);
   else
@@ -1454,6 +1524,9 @@ void CloseHUDMessageConsole() {
     HUD_msg_con_vis = false;
   }
 }
+
+bool HUDMessageConsoleOpen() { return HUD_msg_con_vis; }
+bool GameMessageConsoleOpen() { return Game_msg_con_vis; }
 
 //	toggles hud rollback console
 void ToggleHUDMessageConsole() {

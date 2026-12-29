@@ -78,9 +78,16 @@
 #include <memory>
 #include <type_traits>
 
+#ifdef __DREAMCAST__
+#include "../dreamcast/virtual_memory.h"
+#define mem_malloc(d) VM_Malloc(d)
+#define mem_strdup(d) VM_Strdup(d)
+#else
 #define mem_malloc(d) malloc(d)
-#define mem_free(d) free(d)
 #define mem_strdup(d) strdup(d)
+#define VM_BSS // for large static tables, see dreamcast/virtual_memory.h
+#endif
+#define mem_free(d) free(d)
 #define mem_realloc(d, e) realloc(d, e)
 
 // type aware memory allocation

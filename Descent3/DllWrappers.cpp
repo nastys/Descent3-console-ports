@@ -16,6 +16,7 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "split_screen.h"
 #include "DllWrappers.h"
 #include "pserror.h"
 #include "cfile.h"
@@ -191,6 +192,7 @@ void dSetAudioTaunts(bool enable) {
 
 // Changes the ship_index for a given player
 void ChangePlayerShipIndex(int pnum, int ship_index) {
+  AsPlayer as(pnum);
   int ObjInitTypeSpecific(object * objp, bool reinitializing);
 
   if (pnum < 0 || pnum >= MAX_PLAYERS)

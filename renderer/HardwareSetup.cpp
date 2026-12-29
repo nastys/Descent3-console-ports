@@ -20,10 +20,26 @@
 
 #include "3d.h"
 #include "HardwareInternal.h"
+#ifdef __DREAMCAST__
+#include "HardwareSH4.h"
+
+uint32_t SH4_Matrix_id = 1;
+uint32_t SH4_Loaded_id = 0;
+bool SH4_Same_scale = false;
+
+void SH4_NewMatrix() {
+  static uint32_t last = 1;
+  SH4_Matrix_id = ++last;
+}
+#endif
 #include "renderer.h"
 
 // User-specified aspect ratio, stored as w/h
+#ifdef __DREAMCAST__
+static float sAspect = 1.0f; // of a pixel
+#else
 static float sAspect = 0.0f;
+#endif
 
 // allows the user to specify an aspect ratio that overrides the renderer's
 // The parameter is the w/h of the screen pixels
@@ -55,6 +71,9 @@ void g3_GetProjectionMatrix(float zoom, float *projMat) {
   rend_GetProjectionParameters(&viewportWidth, &viewportHeight);
 
   float s = ((float)viewportWidth) / ((float)viewportHeight);
+#ifdef __DREAMCAST__
+  s *= sAspect;
+#endif
   float vertical_fov = zoom * 3.0f / 4.0f;
 
   // setup the matrix
@@ -100,8 +119,16 @@ void g3_StartFrame(vector *view_pos, matrix *view_matrix, float zoom) {
   // ISB trick: use the window aspect only, screen aspect ratio
   // is not important because we assume pixels are square
   scalar s = (scalar)Window_height / (scalar)Window_width;
+#ifdef __DREAMCAST__
+  s /= sAspect; // the television stretches them
+#endif
 
+#ifdef __DREAMCAST__
+  // As in g3_GetProjectionMatrix(), also in a window that is higher than wide
+  Matrix_scale = { s <= 1.0f ? s : 1.0f, s <= 1.0f ? 1.0f : 1.0f / s };
+#else
   Matrix_scale = { s <= 1.0f ? s : 1.0f / s, 1.0f };
+#endif
 
 
   //ISB: Convert zoom into vertical FOV for convenience
@@ -118,6 +145,13 @@ void g3_StartFrame(vector *view_pos, matrix *view_matrix, float zoom) {
   float oOZ = 1.0f / View_zoom;
   Matrix_scale.x() = Matrix_scale.x() * oOZ;
   Matrix_scale.y() = Matrix_scale.y() * oOZ;
+
+#ifdef __DREAMCAST__
+  SH4_NewMatrix();
+  // The same but for rounding
+  Matrix_scale.x() = gTransformProjection[0][0];
+  Matrix_scale.y() = gTransformProjection[1][1];
+#endif
 
   // Scale the matrix elements
   View_matrix.rvec = Unscaled_matrix.rvec * Matrix_scale.x();

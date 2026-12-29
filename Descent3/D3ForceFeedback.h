@@ -195,6 +195,10 @@ void DoForceForWeapon(object *me_obj, object *it_obj, vector *force);
 void DoForceForWall(object *playerobj, float hitspeed, int hitseg, int hitwall, vector *wall_normal);
 void DoForceForRecoil(object *playerobj, object *weap);
 void DoForceForShake(float magnitude);
+#ifdef __DREAMCAST__
+void DoForceForDamage(float damage);
+void DoForceForDeath();
+#endif
 
 extern bool D3Use_force_feedback;
 

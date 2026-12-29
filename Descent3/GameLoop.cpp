@@ -801,10 +801,15 @@
 #include <cstdio>
 #include <cstring>
 
+#include "split_screen.h"
 #include "chrono_timer.h"
 #include "gameloop.h"
 #include "game.h"
 #include "render.h"
+#ifdef __DREAMCAST__
+#include "config.h"
+#include "pvr_extras.h"
+#endif
 #include "descent.h"
 #include "slew.h"
 #include "log.h"
@@ -933,6 +938,10 @@ void StartGameMenu();
 void EndGameMenu();
 void ProcessGuidebotKeys(int key);
 
+#ifdef __DREAMCAST__
+int DC_GameWindowHeight(int w);
+#endif
+
 // Make the 3D window larger
 void GrowWindow() {
   if (GetHUDMode() == HUD_LETTERBOX)
@@ -946,6 +955,9 @@ void GrowWindow() {
 
   if (Game_window_w > Max_window_w)
     Game_window_w = Max_window_w;
+#ifdef __DREAMCAST__
+  Game_window_h = DC_GameWindowHeight(Game_window_w);
+#endif
 
   Game_window_x = (Max_window_w - Game_window_w) / 2;
   Game_window_y = (Max_window_h - Game_window_h) / 2;
@@ -972,6 +984,9 @@ void ShrinkWindow() {
 
     if (Game_window_h < WINDOW_MIN_H)
       Game_window_h = WINDOW_MIN_H;
+#ifdef __DREAMCAST__
+    Game_window_h = DC_GameWindowHeight(Game_window_w);
+#endif
 
     Game_window_x = (Max_window_w - Game_window_w) / 2;
     Game_window_y = (Max_window_h - Game_window_h) / 2;
@@ -1002,6 +1017,22 @@ void ShrinkWindow() {
 #define NUM_CAMERA_VIEWS 3
 
 int Camera_view_mode[NUM_CAMERA_VIEWS];
+
+#ifdef __DREAMCAST__
+std::string SmallViewDescription(int window) {
+  const int mode = GetSmallViewer(window) == OBJECT_HANDLE_NONE ? CV_NONE : Camera_view_mode[window];
+  switch (mode) {
+  case CV_NONE:
+    return "off";
+  case CV_REARVIEW:
+    return "rear mirror";
+  case CV_GUIDEBOT:
+    return "Guide-Bot";
+  default:
+    return "marker " + std::to_string(mode - CV_MARKER1 + 1);
+  }
+}
+#endif
 
 // Selects the next mode for this view
 void SelectNextCameraView(int window) {
@@ -2377,6 +2408,41 @@ bool SendKeyToGameDLL(int key) {
   return 1;
 }
 
+#ifdef __DREAMCAST__
+static DC_NetgameScreen Netgame_screen = DC_NetgameScreen::None;
+
+bool DC_NetgameScreenIsOpen() { return Netgame_screen != DC_NetgameScreen::None; }
+
+void DC_CloseNetgameScreen() {
+  if (Netgame_screen == DC_NetgameScreen::None)
+    return;
+  Netgame_screen = DC_NetgameScreen::None;
+  ResumeControls();
+}
+
+void DC_OpenNetgameScreen(DC_NetgameScreen screen) {
+  SendKeyToGameDLL(screen == DC_NetgameScreen::Menu ? KEY_F6 : KEY_F7);
+  Netgame_screen = screen;
+  SuspendControls();
+}
+
+// Closes it here as well once the game mode has closed it
+static void CheckNetgameScreen(int last_key) {
+  if (Netgame_screen == DC_NetgameScreen::None)
+    return;
+  bool open = last_key != KEY_ESC;
+  if (open && Netgame_screen == DC_NetgameScreen::Menu && last_key != 0) {
+    // While its menu is open it takes every key, even this one which does nothing
+    DLLInfo.input_key = 0;
+    DLLInfo.iRet = 0;
+    CallGameDLL(EVT_CLIENT_KEYPRESS, &DLLInfo);
+    open = DLLInfo.iRet != 0;
+  }
+  if (!open)
+    DC_CloseNetgameScreen();
+}
+#endif
+
 void DemoCheats(int key);
 // Get and handle all pending keys
 void ProcessKeys() {
@@ -2404,6 +2470,15 @@ void ProcessKeys() {
 
     // If multiplayer, send the key to the game DLL
     if (Game_mode & GM_MULTI) {
+#ifdef __DREAMCAST__
+      if (DC_NetgameScreenIsOpen()) {
+        // The D-pad goes through the score table
+        const bool scores = Netgame_screen == DC_NetgameScreen::Scores;
+        SendKeyToGameDLL(!scores ? key : key == KEY_UP ? KEY_PAGEUP : key == KEY_DOWN ? KEY_PAGEDOWN : key);
+        CheckNetgameScreen(key);
+        continue;
+      }
+#endif
       if (!SendKeyToGameDLL(key)) // returns true if should keep processing this key
         continue;                 // the DLL says not process this key
     }
@@ -2420,6 +2495,16 @@ void ProcessKeys() {
     DemoCheats(key);
     // #endif
   }
+
+#ifdef __DREAMCAST__
+  // Y with a trigger. Bit 0 is for the left one.
+  extern int DC_TakeViewButtons();
+  const int views = DC_TakeViewButtons();
+  if (views & 1)
+    ProcessNormalKey(KEY_SHIFTED + KEY_F1);
+  if (views & 2)
+    ProcessNormalKey(KEY_SHIFTED + KEY_F2);
+#endif
 }
 
 // Render the world into a game window
@@ -2448,8 +2533,31 @@ void GameRenderWorld(object *viewer, vector *viewer_eye, int viewer_roomnum, mat
     viewer->orient = temp_orient;
   }
 
+#ifdef __DREAMCAST__
+  World_point_buffer.Clear();
+  if (DC_Mine_view_distance > 0) {
+    // Far away everything vanishes in the haze of the room, or in the dark
+    static float faded[2][3];
+    auto &[r, g, b] = faded[PlayingAsSecond()];
+    float to_r = 0, to_g = 0, to_b = 0;
+    if (!ROOMNUM_OUTSIDE(viewer_roomnum) && (Rooms[viewer_roomnum].flags & RF_FOG) && Detail_settings.Fog_enabled) {
+      const room &rp = Rooms[viewer_roomnum];
+      to_r = rp.fog_r, to_g = rp.fog_g, to_b = rp.fog_b;
+    }
+    const float step = std::min(Frametime * 4, 1.0f);
+    r += (to_r - r) * step, g += (to_g - g) * step, b += (to_b - b) * step;
+    DC_SetDistanceFade(DC_Mine_view_distance, r, g, b);
+    DC_Mine_fade_color = GR_RGB(static_cast<int>(r * 255), static_cast<int>(g * 255), static_cast<int>(b * 255));
+  } else {
+    DC_SetDistanceFade(0, 0, 0, 0);
+  }
+#endif
+
   // Start the 3D
   g3_StartFrame(viewer_eye, viewer_orient, zoom);
+#ifdef __DREAMCAST__
+  DC_Mine_view_z = DC_Mine_view_distance * Matrix_scale.z();
+#endif
 
   // Reset fog,zbuffer
   Num_fogged_rooms_this_frame = 0;
@@ -2475,6 +2583,9 @@ void GameRenderWorld(object *viewer, vector *viewer_eye, int viewer_roomnum, mat
 
   // Done with 3D
   PostRender(viewer_roomnum);
+#ifdef __DREAMCAST__
+  DC_Mine_view_z = 0; // the automap and so on show everything
+#endif
   g3_EndFrame();
 
   // Restore viewer orientation
@@ -2488,6 +2599,10 @@ void GameDrawMainView() {
 
   bool rear_view = 0;
   object *save_view;
+
+#ifdef __DREAMCAST__
+  DC_BeginStereoWorld();
+#endif
 
   // Start rendering
   StartFrame(false);
@@ -2521,6 +2636,9 @@ void GameDrawMainView() {
 
   // We're done with this window
   EndFrame();
+#ifdef __DREAMCAST__
+  DC_EndStereoWorld();
+#endif
 }
 
 // Added by Samir
@@ -2550,6 +2668,65 @@ void GameDrawHud() {
   EndFrame();
 }
 
+#ifdef __DREAMCAST__
+int Screenshot_in_frames = 0; // so that the menu it was chosen in is gone
+#endif
+
+#ifdef __DREAMCAST__
+// Draws what both players at the console see
+static void DrawSplitViews() {
+  void SwapHUDMessages();
+  extern bool Guided_missile_smallview; // smallviews.cpp
+
+  const bool guided_smallview = Guided_missile_smallview;
+  Guided_missile_smallview = false; // there are none
+  for (int i = 0; i < 2; i++) {
+    SplitView view(i);
+    if (i > 0) {
+      DC_NextView();
+      SwapHUDMessages();
+    }
+    if (!Game_paused)
+      ShakePlayer();
+    GameDrawMainView();
+    if (!HUD_disabled)
+      GameDrawHud();
+    const bool may_respawn = (Players[Player_num].flags & PLAYER_FLAGS_DEAD) && Total_time_dead > DEATH_RESPAWN_TIME;
+    const bool no_controller = !DC_Controller(i);
+    if (may_respawn || no_controller) {
+      StartFrame(false);
+      grtext_SetFont(HUD_FONT);
+      grtext_SetColor(GR_RGB(0, 255, 0));
+      grtext_SetAlpha(255);
+      if (no_controller)
+        grtext_CenteredPrintf(0, Game_window_h / 3, "No controller in port %c", 'A' + i);
+      else
+        grtext_CenteredPrintf(0, Game_window_h - 30, "%s", TXT_SPACETOCONT);
+      grtext_Flush();
+      EndFrame();
+    }
+    if (!Game_paused)
+      UnshakePlayer();
+    if (i > 0)
+      SwapHUDMessages();
+  }
+  Guided_missile_smallview = guided_smallview;
+
+  StartFrame(0, 0, Max_window_w, Max_window_h, false);
+  const int x = Max_window_w / 2, y = Max_window_h / 2;
+  if (Split_direction == SPLIT_LEFT_RIGHT)
+    rend_FillRect(GR_BLACK, x - 1, 0, x + 1, Max_window_h);
+  else
+    rend_FillRect(GR_BLACK, 0, y - 1, Max_window_w, y + 1);
+  // The menu and tables of the game mode, which are for a whole screen
+  Hud_aspect_x = Hud_aspect_y = 1.0f;
+  rend_SetZBufferState(0);
+  CallGameDLL(EVT_CLIENT_HUD_INTERVAL, &DLLInfo);
+  rend_SetZBufferState(1);
+  EndFrame();
+}
+#endif
+
 // Draw a frame of the game
 void GameRenderFrame(void) {
   bool no_render = false;
@@ -2574,8 +2751,14 @@ void GameRenderFrame(void) {
     ShowProgressScreen(TXT_RECEIVINGDATA, nullptr, 0);
   }
 
+#ifdef __DREAMCAST__
+  const bool split = SplitActive() && !no_render && !Cinematic_inuse;
+#else
+  constexpr bool split = false;
+#endif
+
   // Generate "shaken" view for player
-  if (!Game_paused)
+  if (!Game_paused && !split)
     ShakePlayer();
 
   rend_SetZBufferState(1);
@@ -2592,27 +2775,50 @@ void GameRenderFrame(void) {
   // Render the mine
   if (!no_render) {
     // render preliminary hud view (for dirty rectangles)
+#ifdef __DREAMCAST__
+    // The picture starts out black
+    if (Small_hud_flag && Stereo_picture != STEREO_COLORED_GLASSES && !split) {
+#else
     if (Small_hud_flag) { // small hud flag is set in RenderHUDFrame in GameDrawHud.
+#endif
       StartFrame(0, 0, Max_window_w, Max_window_h, false);
       RenderPreHUDFrame();
       EndFrame();
     }
 
-    // Draw the big 3d view
-    GameDrawMainView();
+#ifdef __DREAMCAST__
+    if (split)
+      DrawSplitViews();
+#endif
+    if (!split) {
+      // Draw the big 3d view
+      GameDrawMainView();
 
-    // Do the small views.  These should be before GameDrawHUD() for the small windows
-    DrawSmallViews();
+      // Do the small views.  These should be before GameDrawHUD() for the small windows
+      DrawSmallViews();
 
-    // Do Cockpit/Hud
-    if (!HUD_disabled)
-      GameDrawHud();
+      // Do Cockpit/Hud
+      if (!HUD_disabled)
+        GameDrawHud();
+    }
 
     // Render Ingame Cinematics
     Cinematic_RenderFrame();
 
     // Process the debug visual graph
     DebugGraph_Render();
+
+#ifdef __DREAMCAST__
+    if (DC_Show_frame_rate) {
+      const DC_FrameTimes &times = DC_GetFrameTimes();
+      StartFrame(0, 0, Max_window_w, Max_window_h, false);
+      grtext_SetFont(HUD_FONT);
+      RenderHUDText(GR_RGB(255, 255, 0), 255, 1, 15, 60, "%.1f FPS  Game %.0f ms  Graphics %.0f ms  %d polygons", times.fps,
+                    times.game_ms, times.gpu_ms, times.polys);
+      grtext_Flush();
+      EndFrame();
+    }
+#endif
 
     if (Display_renderer_stats) {
       // display some rendering stats
@@ -2646,10 +2852,14 @@ void GameRenderFrame(void) {
   if (Game_interface_mode == GAME_INTERFACE && !Menu_interface_mode) {
     DoUIFrameWithoutInput();
     rend_Flip();
+#ifdef __DREAMCAST__
+  if (Screenshot_in_frames && --Screenshot_in_frames == 0)
+    DoScreenshot();
+#endif
   }
 
   // Restore normal view
-  if (!Game_paused)
+  if (!Game_paused && !split)
     UnshakePlayer();
 
   // Done with the dynamic lights
@@ -2955,6 +3165,12 @@ void GameFrame(void) {
       RTP_tSTARTTIME(processkeys_time, curr_time);
       ProcessKeys();
       ProcessButtons();
+#ifdef __DREAMCAST__
+      if (SplitActive()) {
+        AsPlayer as(Second_player);
+        ProcessButtons();
+      }
+#endif
       RTP_tENDTIME(processkeys_time, curr_time);
     }
 

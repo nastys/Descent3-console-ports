@@ -98,6 +98,7 @@
 #include <stdlib.h>
 
 #include "pserror.h"
+#include "mem.h"
 #include "renderer.h"
 #include "3d.h"
 #include "scorch.h"
@@ -122,7 +123,7 @@ struct scorch {
 #define MAX_SCORCHES 500
 
 // Buffer of scorch marks
-scorch Scorches[MAX_SCORCHES];
+scorch Scorches[MAX_SCORCHES] VM_BSS;
 
 // Indices into scorch buffer.  Start is oldest item, end is newest item
 int Scorch_start, Scorch_end;

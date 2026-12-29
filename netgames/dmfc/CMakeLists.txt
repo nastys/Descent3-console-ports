@@ -27,6 +27,11 @@ set(CPPS
 add_definitions(-DOUTRAGE_VERSION)
 
 add_library(dmfc STATIC ${HEADERS} ${CPPS})
+if(DREAMCAST)
+  # Everything else comes from the main program
+  target_link_libraries(dmfc PUBLIC "$<COMPILE_ONLY:grtext;logger;misc;module;physics;ddio;SDL3::SDL3>")
+  return()
+endif()
 target_link_libraries(dmfc PUBLIC
   SDL3::SDL3
   grtext

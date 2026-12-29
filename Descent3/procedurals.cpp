@@ -68,14 +68,18 @@
 #define SMOOTHSTEP(x) ((x))
 uint8_t perm[TABSIZE];
 static float Noise_table[TABSIZE * 3];
+#ifdef __DREAMCAST__
+paged_array<dynamic_proc_element, MAX_PROC_ELEMENTS, 7> DynamicProcElements;
+#else
 dynamic_proc_element DynamicProcElements[MAX_PROC_ELEMENTS];
+#endif
 uint16_t DefaultProcPalette[256];
 int Num_proc_elements = 0;
-static int16_t Proc_free_list[MAX_PROC_ELEMENTS];
-uint16_t ProcFadeTable[32768];
+static int16_t Proc_free_list[MAX_PROC_ELEMENTS] VM_BSS;
+uint16_t ProcFadeTable[32768] VM_BSS;
 #define NUM_WATER_SHADES 64
-uint16_t WaterProcTableHi[NUM_WATER_SHADES][256];
-uint8_t WaterProcTableLo[NUM_WATER_SHADES][256];
+uint16_t WaterProcTableHi[NUM_WATER_SHADES][256] VM_BSS;
+uint8_t WaterProcTableLo[NUM_WATER_SHADES][256] VM_BSS;
 const char *ProcNames[] = {"None",     "Line Lightning", "Sphere lightning", "Straight", "Rising Embers", "Random Embers",
                      "Spinners", "Roamers",        "Fountain",         "Cone",     "Fall Right",    "Fall Left",
                      "END"};
@@ -252,6 +256,9 @@ int ProcElementAllocate() {
   }
 
   int n = Proc_free_list[Num_proc_elements++];
+#ifdef __DREAMCAST__
+  DynamicProcElements.Reserve(n);
+#endif
   ASSERT(DynamicProcElements[n].type == PROC_NONE); // Get Jason
 
   DynamicProcElements[n].next = -1;
@@ -515,11 +522,11 @@ void DoDynamicRisingEmber(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       int speed_adjust = 1 + ((proc->speed / 255.0) * 2.0);
       proc->dx = FloatToFix(((prand() % 3) - 1) * speed_adjust);
@@ -555,11 +562,11 @@ void DoDynamicSpinners(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       proc->x1 += proc->dx;
       proc->y1 += proc->dy;
@@ -589,11 +596,11 @@ void DoDynamicRandomEmber(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       int speed_adjust = 1 + ((proc->speed / 255.0) * 2.0);
       proc->dx = FloatToFix(((prand() % 3) - 1) * speed_adjust);
@@ -628,11 +635,11 @@ void DoDynamicRoamers(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       int speed_adjust = 1 + ((proc->speed / 255.0) * 2.0);
       proc->dx = FloatToFix(((prand() % 3) - 1) * speed_adjust);
@@ -672,11 +679,11 @@ void DoDynamicFountain(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       proc->x1 += proc->dx;
       proc->y1 += proc->dy;
@@ -714,11 +721,11 @@ void DoDynamicCone(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       proc->x1 += proc->dx;
       proc->y1 += proc->dy;
@@ -749,11 +756,11 @@ void DoDynamicFallRight(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       if (FixToInt(proc->dx) > 0)
         proc->dx -= FloatToFix(((ps_rand() % 100) / 2000.0));
@@ -788,11 +795,11 @@ void DoDynamicFallLeft(int handle, dynamic_proc_element *proc) {
   PlaceProcPoint(FixToInt(proc->x1), FixToInt(proc->y1), proc->color);
   proc->frames_left--;
   if (proc->frames_left < 1)
-    ProcElementUnlink(proc - DynamicProcElements, handle);
+    ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
   else {
     proc->color--;
     if (proc->color == 0)
-      ProcElementUnlink(proc - DynamicProcElements, handle);
+      ProcElementUnlink(TableIndex(DynamicProcElements, proc), handle);
     else {
       if (FixToInt(proc->dx) < 0)
         proc->dx += FloatToFix(((ps_rand() % 100) / 2000.0));
@@ -929,7 +936,7 @@ void DrawWaterNoLight(int handle) {
   proc_struct *procedural = GameTextures[handle].procedural;
   int dest_bitmap = procedural->procedural_bitmap;
   uint16_t *dest_data = (uint16_t *)bm_data(dest_bitmap, 0);
-  uint16_t *src_data = (uint16_t *)bm_data(GameTextures[handle].bm_handle, 0);
+  const uint16_t *src_data = bm_ReadOnlyData(GameTextures[handle].bm_handle, 0);
   int16_t *ptr = (int16_t *)procedural->proc1;
   for (y = 0; y < PROC_SIZE; y++) {
     for (x = 0; x < PROC_SIZE; x++, offset++) {
@@ -960,7 +967,7 @@ void DrawWaterWithLight(int handle, int lightval) {
   proc_struct *procedural = GameTextures[handle].procedural;
   int dest_bitmap = procedural->procedural_bitmap;
   uint16_t *dest_data = (uint16_t *)bm_data(dest_bitmap, 0);
-  uint16_t *src_data = (uint16_t *)bm_data(GameTextures[handle].bm_handle, 0);
+  const uint16_t *src_data = bm_ReadOnlyData(GameTextures[handle].bm_handle, 0);
   int16_t *ptr = (int16_t *)procedural->proc1;
   for (y = 0; y < PROC_SIZE; y++) {
     int ychange, ychange2;

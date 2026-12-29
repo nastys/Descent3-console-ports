@@ -1,0 +1,124 @@
+Most of the code of KallistiOS proper is currently covered under the KOS
+License, which are the terms of the *new* BSD license with our names
+inserted as the copyright holders and the "advertising clause" removed
+entirely. In all files that state that they are part of the KallistiOS
+operating system, you can assume that the following text is inserted in
+the header:
+
+*
+* This program is free software; you can redistribute it and/or modify
+* it under the terms of the KOS License.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* KOS License (README.KOS) for more details.
+*
+* You should have received a copy of the KOS License along with this
+* program; if not, please visit Cryptic Allusion Game Dev at:
+*
+*   http://gamedev.allusion.net/
+*
+
+The text of that license follows. In layman's terms, all it really
+says is that you have to give credit where credit is due (both in
+derived source files and binary compilations; a credit in the
+documentation is ok) and there is no warranty.
+
+							Megan Potter
+
+
+Giving credit means giving credit to everyone involved. The AUTHORS file in
+the root directory of the KOS source tree is there to help. It should note all
+of the named contributors (those who have provided copyright notices in any
+files) to the KOS codebase, along with the years of their contributions. It's
+there to make it pretty easy to give credit where credit is due. :)
+
+							Lawrence Sebald
+
+The actual license terms begin below this line:
+--------------------------------------------------------------------------------
+
+All of the documentation and software included in the KallistiOS Releases
+is copyrighted (C) 1997-2024 by Megan Potter, Lawrence Sebald, and others (as
+noted in each file).
+
+Copyright (C) 1997-2024 KallistiOS Contributors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of Cryptic Allusion nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHORS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+
+KallistiOS Authors List
+-----------------------
+The following is a list of all of the attributed authors for KallistiOS, as well
+as the year(s) of their contributions. As KallistiOS is copyrighted computer
+software, any use of any parts of KallistiOS must give attribution to the
+authors who produced it. The names here are listed in no particular order. It is
+the responsibility of any contributors to KallistiOS to add themselves to this
+file in order to document their contributions. Note that this list covers only
+KallistiOS itself, and not any utilities that are bundled with it nor any
+external libraries that it may use on any given platform (such as Newlib or
+libgcc). Please consult a legal professional if you intend to use KallistiOS for
+any commercial purposes to clarify the licensing restrictions that may be placed
+on your software due to its use of KallistiOS or other libraries.
+
+Also, keep in mind that libraries included in kos-ports are also not covered by
+this list, and may have differing license restrictions than KallistiOS itself.
+Once again, if in doubt, contact a legal professional.
+
+For more information about the license that KallistiOS is distributed under,
+please see the README.KOS file in the doc directory.
+
+Contributors list (under the normal KOS license):
+-------------------------------------------------
+Megan Potter: 1997, 2000, 2001, 2002, 2003, 2004
+Lawrence Sebald: 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024
+Sam Steele: 2004
+Gil Megidish: 2002
+Florian Schulze: 2002
+Walter van Niftrik: 2005
+Donald Haase: 2008, 2014, 2023, 2024, 2025
+Andrew Kieschnick: 2000, 2001, 2002, 2003
+Jordan DeLong: 2000, 2001, 2002
+Bero: 2002
+Kazuaki Matsumoto: 2002
+Anders Clerwall (scav): 2001
+Nick Kochakian: 2002, 2004
+Vincent Penne: 2004
+Roger Cattermole: 2002
+Paul Boese: 2002
+Brian Paul: 1999, 2000, 2001
+Josh Pearson: 2013, 2014, 2015, 2016
+Joe Fenton: 2016
+Stefan Galowicz: 2016, 2017
+Luke Benstead: 2020, 2021, 2022, 2023
+Eric Fradella: 2023, 2024, 2025, 2026
+Falco Girgis: 2023, 2024, 2025, 2026
+Ruslan Rostovtsev: 2014, 2016, 2023, 2024, 2025
+Colton Pawielski: 2023
+Andy Barajas: 2023, 2024, 2026
+Paul Cercueil: 2023, 2024, 2025, 2026
+Matt Slevinsky: 2025
+TapamN: 2025

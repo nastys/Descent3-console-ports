@@ -28,6 +28,10 @@
 #include <memory>
 #include <vector>
 
+#ifdef __DREAMCAST__
+#include "../dreamcast/hog_io.h"
+#include "../dreamcast/save_file.h"
+#endif
 #include "byteswap.h"
 #include "crossplat.h"
 #include "cfile.h"
@@ -39,6 +43,14 @@
 #include "pserror.h"
 
 // Library structures
+#ifdef __DREAMCAST__
+// The archives have thousands of files, so names are kept together in library::names, each just as long as it needs to be
+struct library_entry {
+  uint32_t name;
+  uint32_t offset;
+  uint32_t length;
+};
+#else
 struct library_entry {
   char name[PSFILENAME_LEN + 1]; // just the filename part
   uint32_t offset;               // offset into library file
@@ -46,11 +58,18 @@ struct library_entry {
   uint32_t timestamp;            // time and date of file
   uint32_t flags;                // misc flags
 };
+#endif
 
 struct library {
   std::filesystem::path name; // includes path + filename
   uint32_t nfiles = 0;
-  std::vector<std::unique_ptr<library_entry>> entries;
+  std::vector<library_entry> entries;
+#ifdef __DREAMCAST__
+  std::vector<char> names;
+  const char *EntryName(const library_entry &entry) const { return names.data() + entry.name; }
+#else
+  const char *EntryName(const library_entry &entry) const { return entry.name; }
+#endif
   std::shared_ptr<library> next;
   int handle = 0;       // identifier for this lib
   FILE *file = nullptr; // pointer to file for this lib, if no one using it
@@ -163,7 +182,7 @@ std::vector<std::filesystem::path> cf_LocatePathMultiplePathsHelper(const std::f
     ASSERT(("base_directory should be an absolute path.", base_directories_iterator->is_absolute()));
     auto to_append = cf_LocatePathCaseInsensitiveHelper(relative_path, *base_directories_iterator);
     ASSERT(("to_append should be either empty or an absolute path.", to_append.empty() || to_append.is_absolute()));
-    if (std::filesystem::exists(to_append)) {
+    if (!to_append.empty() && std::filesystem::exists(to_append)) {
       return_value.push_back(to_append);
       if (stop_after_first_result) {
         break;
@@ -215,6 +234,14 @@ std::filesystem::path cf_GetWritableBaseDirectory() {
   return Base_directories.front();
 }
 
+static FILE *OpenHogFile(const char *path) {
+#ifdef __DREAMCAST__
+  return DC_OpenHog(path);
+#else
+  return fopen(path, "rb");
+#endif
+}
+
 // Generates a cfile error
 void ThrowCFileError(int type, CFILE *file, const char *msg) {
   cfe.read_write = type;
@@ -244,7 +271,7 @@ int cf_OpenLibrary(const std::filesystem::path &libname) {
   // allocation library structure
   std::shared_ptr<library> lib = std::make_shared<library>();
   lib->name = cf_LocatePath(libname);
-  fp = fopen(PATH_TO_CSTR(lib->name), "rb");
+  fp = OpenHogFile(PATH_TO_CSTR(lib->name));
   if (fp == nullptr) {
     return 0; // CF_NO_FILE;
   }
@@ -275,18 +302,27 @@ int cf_OpenLibrary(const std::filesystem::path &libname) {
       return 0;
     }
     // Make sure files are in order
-    ASSERT((i == 0) || (stricmp(entry.name, lib->entries[i - 1]->name) >= 0));
+    ASSERT((i == 0) || (stricmp(entry.name, lib->EntryName(lib->entries[i - 1])) >= 0));
     // Copy into table
-    std::unique_ptr<library_entry> lib_entry = std::make_unique<library_entry>();
-    strcpy(lib_entry->name, entry.name);
-    lib_entry->flags = entry.flags;
-    lib_entry->length = entry.len;
-    lib_entry->offset = offset;
-    lib_entry->timestamp = entry.timestamp;
-    lib->entries.push_back(std::move(lib_entry));
+    library_entry lib_entry{};
+#ifdef __DREAMCAST__
+    lib_entry.name = lib->names.size();
+    lib->names.insert(lib->names.end(), entry.name, entry.name + strlen(entry.name) + 1);
+#else
+    strcpy(lib_entry.name, entry.name);
+    lib_entry.flags = entry.flags;
+    lib_entry.timestamp = entry.timestamp;
+#endif
+    lib_entry.length = entry.len;
+    lib_entry.offset = offset;
+    lib->entries.push_back(lib_entry);
 
     offset += entry.len;
   }
+#ifdef __DREAMCAST__
+  lib->names.shrink_to_fit();
+  LOG_DEBUG << "Opened " << lib->name;
+#endif
   // assign a handle
   lib->handle = ++lib_handle;
   // Save the file pointer
@@ -378,7 +414,7 @@ CFILE *cf_OpenFileInLibrary(const std::filesystem::path &filename, int libhandle
 
   do {
     i = (first + last) / 2;
-    c = stricmp(PATH_TO_CSTR(filename), lib->entries[i]->name); // compare to current
+    c = stricmp(PATH_TO_CSTR(filename), lib->EntryName(lib->entries[i])); // compare to current
     if (c == 0) {
       found = true;
       break;
@@ -402,7 +438,7 @@ CFILE *cf_OpenFileInLibrary(const std::filesystem::path &filename, int libhandle
     fp = lib->file;
     lib->file = nullptr;
   } else {
-    fp = fopen(PATH_TO_CSTR(lib->name), "rb");
+    fp = OpenHogFile(PATH_TO_CSTR(lib->name));
     if (!fp) {
       LOG_ERROR.printf("Error opening library <%s> when opening file <%s>; errno=%d.", PATH_TO_CSTR(lib->name),
                        PATH_TO_CSTR(filename), errno);
@@ -413,17 +449,38 @@ CFILE *cf_OpenFileInLibrary(const std::filesystem::path &filename, int libhandle
   auto cfile = mem_rmalloc<CFILE>();
   if (!cfile)
     Error("Out of memory in cf_OpenFileInLibrary()");
-  cfile->name = lib->entries[i]->name;
+  cfile->name = const_cast<char *>(lib->EntryName(lib->entries[i]));
   cfile->file = fp;
   cfile->lib_handle = lib->handle;
-  cfile->size = lib->entries[i]->length;
-  cfile->lib_offset = lib->entries[i]->offset;
+  cfile->size = lib->entries[i].length;
+  cfile->lib_offset = lib->entries[i].offset;
   cfile->position = 0;
   cfile->flags = 0;
   r = fseek(fp, cfile->lib_offset, SEEK_SET);
   ASSERT(r == 0);
   return cfile;
 }
+
+#ifdef __DREAMCAST__
+const char *cf_FindInLibraries(const char *filename, uint32_t *size) {
+  for (const library *lib = Libraries.get(); lib; lib = lib->next.get()) {
+    int first = 0, last = static_cast<int>(lib->nfiles) - 1;
+    while (first <= last) {
+      const int i = (first + last) / 2;
+      const int c = stricmp(filename, lib->EntryName(lib->entries[i]));
+      if (c == 0) {
+        *size = lib->entries[i].length;
+        return lib->name.c_str(); // PATH_TO_CSTR() would only last until the end of this line
+      }
+      if (c > 0)
+        first = i + 1;
+      else
+        last = i - 1;
+    }
+  }
+  return nullptr;
+}
+#endif
 
 // searches through the open HOG files, and opens a file if it finds it in any of the libs
 CFILE *open_file_in_lib(const char *filename) {
@@ -435,7 +492,7 @@ CFILE *open_file_in_lib(const char *filename) {
     int first = 0, last = lib->nfiles - 1, c, found = 0;
     do {
       i = (first + last) / 2;
-      c = stricmp(filename, lib->entries[i]->name); // compare to current
+      c = stricmp(filename, lib->EntryName(lib->entries[i])); // compare to current
       if (c == 0) {                                 // found it
         found = 1;
         break;
@@ -455,7 +512,7 @@ CFILE *open_file_in_lib(const char *filename) {
         fp = lib->file;
         lib->file = nullptr;
       } else {
-        fp = fopen(PATH_TO_CSTR(lib->name), "rb");
+        fp = OpenHogFile(PATH_TO_CSTR(lib->name));
         if (!fp) {
           LOG_ERROR.printf("Error opening library <%s> when opening file <%s>; errno=%d.", PATH_TO_CSTR(lib->name),
                            filename, errno);
@@ -466,11 +523,11 @@ CFILE *open_file_in_lib(const char *filename) {
       cfile = mem_rmalloc<CFILE>();
       if (!cfile)
         Error("Out of memory in open_file_in_lib()");
-      cfile->name = lib->entries[i]->name;
+      cfile->name = const_cast<char *>(lib->EntryName(lib->entries[i]));
       cfile->file = fp;
       cfile->lib_handle = lib->handle;
-      cfile->size = lib->entries[i]->length;
-      cfile->lib_offset = lib->entries[i]->offset;
+      cfile->size = lib->entries[i].length;
+      cfile->lib_offset = lib->entries[i].offset;
       cfile->position = 0;
       cfile->flags = 0;
       r = fseek(fp, cfile->lib_offset, SEEK_SET);
@@ -509,7 +566,16 @@ CFILE *open_file_in_directory(const std::filesystem::path &filename, const char 
   // if mode is "w", then open in text or binary as requested.  If "r", always open in "rb"
   tmode[1] = (mode[0] == 'w') ? mode[1] : 'b';
   // try to open file
+#ifdef __DREAMCAST__
+  if (DC_IsSavedGame(using_filename)) {
+    fp = tmode[0] == 'r' ? DC_OpenCompressed(PATH_TO_CSTR(using_filename))
+                         : DC_CreateCompressed(PATH_TO_CSTR(using_filename));
+  } else {
+    fp = tmode[0] == 'r' ? DC_OpenFile(PATH_TO_CSTR(using_filename)) : fopen(PATH_TO_CSTR(using_filename), tmode);
+  }
+#else
   fp = fopen(PATH_TO_CSTR(using_filename), tmode);
+#endif
 
   if (!fp) {
     // File not found
@@ -623,13 +689,29 @@ void cfclose(CFILE *cfp) {
 
 // Just like stdio fgetc(), except works on a CFILE
 // Returns a char or EOF
+#ifdef __DREAMCAST__
+// Like getc(), but takes the byte from the file's buffer without a call or a lock. A CFILE is only used by one thread at
+// a time, and the tables, which are read in small pieces, take seconds otherwise.
+static inline int GetByte(FILE *file) {
+  if (file->_r > 0) {
+    file->_r--;
+    return *file->_p++;
+  }
+  return getc_unlocked(file);
+}
+#endif
+
 int cfgetc(CFILE *cfp) {
   int c;
   static uint8_t ch[3] = "\0\0";
   if (cfp->position >= cfp->size)
     return EOF;
 
+#ifdef __DREAMCAST__
+  ch[0] = GetByte(cfp->file);
+#else
   fread(ch, 1, 1, cfp->file);
+#endif
   c = ch[0];
   // c = getc( cfp->file );
   if (cfeof(cfp))
@@ -716,7 +798,17 @@ int cf_ReadBytes(uint8_t *buf, int count, CFILE *cfp) {
   const char *error_msg = eof_error; // default error
   ASSERT(!(cfp->flags & CFF_TEXT));
   if (cfp->position + count <= cfp->size) {
-    i = fread(buf, 1, count, cfp->file);
+#ifdef __DREAMCAST__
+    if (count <= 8) {
+      for (i = 0; i < count; i++) {
+        const int c = GetByte(cfp->file);
+        if (c == EOF)
+          break;
+        buf[i] = c;
+      }
+    } else
+#endif
+      i = fread(buf, 1, count, cfp->file);
     if (i == count) {
       cfp->position += i;
       return i;
@@ -786,6 +878,23 @@ int cf_ReadString(char *buf, size_t n, CFILE *cfp) {
   if (n == 0)
     return -1;
   bp = buf;
+#ifdef __DREAMCAST__
+  // Most strings are in the file's buffer from beginning to end
+  if (!(cfp->flags & CFF_TEXT) && cfp->file->_r > 0) {
+    const size_t available = std::min<size_t>(cfp->file->_r, cfp->size - cfp->position);
+    const uint8_t *from = cfp->file->_p;
+    if (const void *end = memchr(from, 0, available)) {
+      count = static_cast<const uint8_t *>(end) - from;
+      const size_t length = std::min<size_t>(count, n - 1);
+      memcpy(buf, from, length);
+      buf[length] = 0;
+      cfp->file->_p += count + 1;
+      cfp->file->_r -= count + 1;
+      cfp->position += count + 1;
+      return count;
+    }
+  }
+#endif
   for (count = 0;; count++) {
     c = cfgetc(cfp);
     if (c == EOF) {
@@ -1022,8 +1131,8 @@ int cf_DoForeachFileInLibrary(int handle, const std::filesystem::path &ext,
   // Iterate entries on found library
   int result = 0;
   for (const auto &item : search_library->entries) {
-    if (stricmp(PATH_TO_CSTR(std::filesystem::path(item->name).extension()), PATH_TO_CSTR(ext)) == 0) {
-      func(item->name);
+    if (stricmp(PATH_TO_CSTR(std::filesystem::path(search_library->EntryName(item)).extension()), PATH_TO_CSTR(ext)) == 0) {
+      func(search_library->EntryName(item));
       result++;
     }
   }

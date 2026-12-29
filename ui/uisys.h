@@ -144,6 +144,9 @@ void ui_UseCursor(const char *fname);
 bool ui_ShowCursor();      // return value false if cursor is currently visible.
 bool ui_HideCursor();      // return value true if cursor was already hidden
 bool ui_IsCursorVisible(); // is the cursor visible?
+#ifdef __DREAMCAST__
+bool ui_HasInput(const UIWindow *wnd); // is it the window which gets the input?
+#endif
 
 //	frees ui input cache
 void ui_Flush();

@@ -182,8 +182,14 @@ static AudioStream User_audio_stream;
 llsSystem *AudioStream::m_ll_sndsys = nullptr;
 AudioStream *AudioStream::m_streams[STRM_LIMIT];
 int AudioStream::m_thisid = -1;
+#ifdef __DREAMCAST__
+// 32 KB per buffer in 16 bit stereo rather than 172 KB. StreamCallback() copes with running out.
+#define SAMPLES_PER_STREAM_SHORT_BUF 8192
+#define SAMPLES_PER_STREAM_BUF 8192
+#else
 #define SAMPLES_PER_STREAM_SHORT_BUF 22050
 #define SAMPLES_PER_STREAM_BUF 44100
+#endif
 //	sets the low-level sound object
 void AudioStream::InitSystem(llsSystem *sndsys) {
   int i;
@@ -766,6 +772,14 @@ void *AudioStream::StreamCallback(int *size) {
     return nullptr;
   }
   if (!CHECK_FLAG(m_buffer[nextbuffer].flags, STRM_BUFF_USED)) {
+#ifdef __DREAMCAST__
+    // The buffers are short enough to run out during a long frame. Carry on where the music left off once there is more.
+    if (m_readahead) {
+      static const int16_t silence[512] = {};
+      *size = sizeof(silence);
+      return (void *)silence;
+    }
+#endif
     LOG_DEBUG.printf("STRM[%d]: Playing onetime buffer?", m_curid);
     m_state = STRM_STOPPED;
     *size = 0;

@@ -39,7 +39,11 @@
 #define TABLE_NAME_LEN _MAX_PATH
 #define INFO_STRING_LEN 100
 #define MAX_PAGELOCKS 1000
+#ifdef __DREAMCAST__
+#define MAX_TRACKLOCKS 1 // only used by the editor
+#else
 #define MAX_TRACKLOCKS 5000
+#endif
 
 #define PAGETYPE_UNKNOWN 0
 #define PAGETYPE_TEXTURE 1
@@ -145,6 +149,9 @@ int mng_InitTableFiles();
 
 // Loads our tables
 int mng_LoadTableFiles(int show_progress);
+
+// Moves to where a search for this page in a table file should start, which is at the offset or later
+void mng_SeekToPage(CFILE *infile, uint8_t pagetype, const char *name, int offset);
 
 int mng_InitLocalTables();
 int mng_InitNetTables();

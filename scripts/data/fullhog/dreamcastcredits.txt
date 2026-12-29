@@ -1,0 +1,112 @@
+; Shown after gamecredits.txt and oscredits.txt on the Dreamcast. See gamecredits.txt for the format, and keep this in
+; line with dreamcast/CREDITS.txt, which has the addresses and licenses.
+
+
+*320 100 320 100 8
+!DREAMCAST PORT
+
+An unofficial port based on
+the open source version of Descent 3
+
+
+!RUNS ON KALLISTIOS
+Megan Potter
+Lawrence Sebald
+Sam Steele
+Gil Megidish
+Florian Schulze
+Walter van Niftrik
+Donald Haase
+Andrew Kieschnick
+Jordan DeLong
+Bero
+Kazuaki Matsumoto
+Anders Clerwall
+Nick Kochakian
+Vincent Penne
+Roger Cattermole
+Paul Boese
+Brian Paul
+Josh Pearson
+Joe Fenton
+Stefan Galowicz
+Luke Benstead
+Eric Fradella
+Falco Girgis
+Ruslan Rostovtsev
+Colton Pawielski
+Andy Barajas
+Paul Cercueil
+Matt Slevinsky
+TapamN
+
+
+!NETWORK, MODEM, RUMBLE PACK
+Lawrence Sebald
+Megan Potter
+Nick Kochakian
+Donald Haase
+
+
+!DISC START-UP (MAKEIP)
+Marcus Comstedt
+Andrew Kieschnick
+Jacob Alberty
+Hayden Kowalchuk
+Andress Barajas
+SiZiOUS
+
+
+!SOUND CONVERSION
+superctr
+BERO
+Megan Potter
+Andress Barajas
+Stefanos Kornilios Mitsis Poiitidis
+
+
+!LIBRARIES
+Newlib
+GCC
+zlib - Jean-loup Gailly, Mark Adler
+plog - Sergey Podobry
+libacm - Marko Kreen
+
+
+!MOVIE PLAYER
+D2X Project
+
+
+!FORMATS AND REFERENCES
+mkdcdisc - Simulant and contributors
+Scramble - Marcus Comstedt
+Dreamcast Wiki
+LZ4 - Yann Collet
+SDL
+psxdatacenter.com
+gamesurge.com
+
+
+!VMU SHIELD DISPLAY
+After Descent, by Parallax Software
+
+
+!TOOLS
+Flycast
+QEMU
+genisoimage
+Node.js
+Playwright
+Claude Code
+
+
+Addresses and licenses are in
+CREDITS.TXT on the disc
+
+
+Not made, licensed or supported by
+Sega or the owners of Descent
+
+
+
+END

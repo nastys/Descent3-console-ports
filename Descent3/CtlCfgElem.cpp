@@ -587,7 +587,11 @@ void cfg_element::OnDraw() {
 
   if (m_fnid != -1) {
     UITextItem text(GADGET9_NEWUI_FONT, "?", NEWUI_GADGETFONT_COLOR);
+#ifdef __DREAMCAST__
+    if (m_curslot == CFGELEM_SLOT_CLEAR && m_infocus) {
+#else
     if (m_curslot == CFGELEM_SLOT_CLEAR && CHECK_FLAG(m_flags, F_ELEM_HILITE)) {
+#endif
       m_xbtn_bmp_lit->draw(x, 0);
     } else {
       m_xbtn_bmp->draw(x, 0);
@@ -617,7 +621,11 @@ void cfg_element::OnDraw() {
       txt = cfg_binding_text(ctype[i], one_ctrlbind, one_binding);
 
       // draw button
+#ifdef __DREAMCAST__
+      if (m_infocus && m_curslot == i) {
+#else
       if (CHECK_FLAG(m_flags, F_ELEM_HILITE) && m_curslot == i) {
+#endif
         m_btn_bmp_lit->draw(x, 0);
       } else {
         m_btn_bmp->draw(x, 0);
@@ -648,7 +656,23 @@ void cfg_element::OnDraw() {
   }
 }
 
+#ifdef __DREAMCAST__
+// From left to right: the button for options, and the two slots
+bool cfg_element::UsesArrow(int key) {
+  return (key == KEY_LEFT && m_curslot != CFGELEM_SLOT_CLEAR) || (key == KEY_RIGHT && m_curslot != N_CFGELEM_SLOTS - 1);
+}
+#endif
+
 void cfg_element::OnKeyDown(int key) {
+#ifdef __DREAMCAST__
+  if (key == KEY_LEFT)
+    m_curslot = m_curslot == 0 ? CFGELEM_SLOT_CLEAR : 0;
+  else if (key == KEY_RIGHT)
+    m_curslot = m_curslot == CFGELEM_SLOT_CLEAR ? 0 : 1;
+  m_slot = m_curslot;
+  if (key == KEY_LEFT || key == KEY_RIGHT)
+    return;
+#endif
   if (key == KEY_RIGHT && m_curslot < (N_CFGELEM_SLOTS - 1)) {
     m_curslot++;
   } else if (key == KEY_LEFT && m_curslot > 0) {
@@ -748,6 +772,9 @@ void cfg_element::OnGainFocus() {
   m_slot_alpha = 250;
   m_blink_state = -25;
   m_curslot = 0;
+#ifdef __DREAMCAST__
+  m_slot = 0;
+#endif
 }
 
 void cfg_element::OnDestroy() {
@@ -891,6 +918,10 @@ void cfg_element_ui::Create(const char *title, ct_type type, uint8_t controller,
 #define GCV_VALUE(_r) (CONTROLLER_CTL1_VALUE(CONTROLLER_VALUE(ccfgdata)))
 #define GCV_VALID_RESULT(_r) (CONTROLLER_CTL1_INFO(CONTROLLER_INFO(ccfgdata)) != (int8_t)NULL_CONTROLLER)
 
+#ifdef __DREAMCAST__
+extern bool DC_ControllerIsForPlaying;
+#endif
+
 int cfg_element_ui::DoUI() {
   extern void ddio_MouseQueueFlush();
 
@@ -904,6 +935,9 @@ int cfg_element_ui::DoUI() {
   ui_HideCursor();
 
   Descent->delay(0.3f);
+#ifdef __DREAMCAST__
+  DC_ControllerIsForPlaying = true; // rather than for the menus
+#endif
   ResumeControls();
   Control_poll_flag = false; // under multiplayer, the game frame is still running, so don't let
                              // assignments make it down to game frame (HACK)
@@ -1031,6 +1065,9 @@ int cfg_element_ui::DoUI() {
     }
   }
   newuiMessageBox::GetSheet()->Unrealize();
+#ifdef __DREAMCAST__
+  DC_ControllerIsForPlaying = false;
+#endif
 
   SuspendControls();
 

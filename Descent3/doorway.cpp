@@ -509,7 +509,7 @@ void DoorwayDoFrame() {
 object *GetDoorObject(room *rp) {
   ASSERT(rp->flags & RF_DOOR);
 
-  for (int objnum = rp->objects; (objnum != -1); objnum = Objects[objnum].next)
+  for (int objnum = rp->objects; (objnum != -1); objnum = ObjNext(objnum))
     if (Objects[objnum].type == OBJ_DOOR)
       return &Objects[objnum];
 

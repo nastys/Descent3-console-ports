@@ -518,4 +518,13 @@ struct object {
   char *custom_default_module_name;
 };
 
+#ifdef __DREAMCAST__
+// See paged_array.h
+inline void InitUnusedObject(object &obj) {
+  obj.type = OBJ_NONE;
+  obj.roomnum = -1;
+  obj.next = obj.prev = -1;
+}
+#endif
+
 #endif

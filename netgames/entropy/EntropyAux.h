@@ -87,6 +87,6 @@ extern int virus_id;                                    // Object ID of the Viru
 extern int *RoomList; // List of room index's that are special for Entropy (i.e. all the labs, repairs and energy rooms)
 extern int RoomCount; // Size of RoomList when it's finally allocated
 extern room *dRooms;
-extern object *dObjects;
+extern object_table dObjects;
 
 #endif

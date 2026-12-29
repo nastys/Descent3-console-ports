@@ -941,6 +941,9 @@ int GoalAllocSlot(object *obj, int level, float influence) {
 // Adds a goal to the object
 int GoalAddGoal(object *obj, uint32_t goal_type, void *arg_struct, int level, float influence, int f_goal, int guid,
                 char subtype) {
+#ifdef __DREAMCAST__
+  ObjWake(obj);
+#endif
   ai_frame *ai_info = obj->ai_info;
   int goal_index = AI_INVALID_INDEX;
   goal *goal_ptr = nullptr;
@@ -1118,6 +1121,11 @@ int GoalAddGoal(object *obj, uint32_t goal_type, void *arg_struct, int level, fl
 
   case AIG_SET_ANIM: {
     int8_t new_anim = *static_cast<int *>(arg_struct);
+
+    // The AI also steers players at the start of a level, whose id isn't one of an object type
+    if (!Object_info[obj->id].anim)
+      return -1;
+
     polyobj_info *p_info = &obj->rtype.pobj_info;
 
     //			mprintf(0, "Anim Goal %d\n", new_anim);

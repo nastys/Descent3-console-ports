@@ -584,6 +584,7 @@
 #include <cstring>
 
 
+#include "split_screen.h"
 #include "pserror.h"
 #include "fireball.h"
 #include "vclip.h"
@@ -1085,7 +1086,7 @@ void CreateSplintersFromBody(object *obj, float explosion_mag, float lifetime) {
     dest = center + obj->pos;
 
     // Now create splinter with that faces center position
-    int s_objnum = ObjCreate(OBJ_SPLINTER, pm - Poly_models, obj->roomnum, &dest, nullptr);
+    int s_objnum = ObjCreate(OBJ_SPLINTER, TableIndex(Poly_models, pm), obj->roomnum, &dest, nullptr);
     if (s_objnum < 0) {
       LOG_WARNING << "Couldn't create splinter object!";
       return;
@@ -1815,6 +1816,10 @@ void DoConcussiveForce(object *explode_obj_ptr, int parent_handle, float player_
     object *hit_obj_ptr;
 
     for (i = 0; i <= Highest_object_index; i++) {
+#ifdef __DREAMCAST__
+      if (ObjSleepsFartherThan(i, explode_obj_ptr->pos, effect_distance))
+        continue;
+#endif
       //	Weapons used to be affected by badass explosions, but this introduces serious problems.
       //	When a smart bomb blows up, if one of its children goes right towards a nearby wall, it will
       //	blow up, blowing up all the children.  So I remove it.  MK, 09/11/94
@@ -1912,6 +1917,7 @@ void DoConcussiveForce(object *explode_obj_ptr, int parent_handle, float player_
                 }
 
                 //	 shake player cockpit if damage is pretty bad.
+                AsPlayer as(hit_obj_ptr);
                 if (hit_obj_ptr->id == Player_num) {
                   float mag = damage / 200.0f;
                   vector vec = vforce;

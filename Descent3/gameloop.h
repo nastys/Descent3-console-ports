@@ -92,6 +92,7 @@
  * $NoKeywords: $
  */
 
+#include <string>
 #include "grdefs.h"
 #include "object.h"
 
@@ -121,11 +122,31 @@ extern bool Skip_render_game_frame; // skips rendering the game frame if set.
 // If total reset is true, set all views to none, otherwise kill object view but keep rear views.
 void InitCameraViews(bool total_reset);
 
+// Selects the next mode for the left (0) or right (2) small view
+void SelectNextCameraView(int window);
+
+// Changes the size of the 3D window
+void GrowWindow();
+void ShrinkWindow();
+
+#ifdef __DREAMCAST__
+std::string SmallViewDescription(int window); // what it shows, for a menu
+#endif
+
 // Pauses game
 void PauseGame();
 
 //	resumes game operation.
 void ResumeGame();
+
+#ifdef __DREAMCAST__
+// The menu or score table which a multiplayer game mode draws over the level. While it is open, the first controller gives
+// the keys for it instead of flying.
+enum class DC_NetgameScreen { None, Menu, Scores };
+void DC_OpenNetgameScreen(DC_NetgameScreen screen);
+void DC_CloseNetgameScreen();
+bool DC_NetgameScreenIsOpen();
+#endif
 
 #ifdef _DEBUG
 //	initializes test systems.

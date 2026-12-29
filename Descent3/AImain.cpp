@@ -1996,7 +1996,7 @@ bool goal_do_avoid_walls(object *obj, vector *mdir) {
         float dist = vm_DistToPlane(&pos, &fp->normal, &fpnt);
 
         if (dist < rad) {
-          vector pnt_on_face = pos - (dist * fp->normal);
+          vector pnt_on_face = pos - (dist * vector(fp->normal));
           vector *vertex_ptr_list[MAX_VERTS_PER_FACE];
           int j;
 
@@ -2013,7 +2013,7 @@ bool goal_do_avoid_walls(object *obj, vector *mdir) {
             else if (scale > 1.0f)
               scale = 1.0f;
 
-            awall_dir += (scale * fp->normal);
+            awall_dir += (scale * vector(fp->normal));
 
             //						mprintf(0, "%d\n", facelist[i].face_index);
             if (GameTextures[fp->tmap].flags & (TF_VOLATILE | TF_FORCEFIELD | TF_LAVA)) {
@@ -2059,7 +2059,7 @@ bool goal_do_avoid_walls(object *obj, vector *mdir) {
         if (dist <= rad) {
           awall_dir += ((1.0f - (dist / rad)) * normal);
 
-          if (GameTextures[Terrain_tex_seg[tseg->texseg_index].tex_index].flags &
+          if (GameTextures[Terrain_tex_seg[TerrainTexSeg(cur_node)].tex_index].flags &
               (TF_VOLATILE | TF_FORCEFIELD | TF_LAVA)) {
             LOG_DEBUG_IF(AI_debug_robot_do && (OBJNUM(obj) == AI_debug_robot_index))
                 << "AI Note: Danger - NEAR FORCEFIELD, VOLATILE, OR LAVA";
@@ -2888,6 +2888,9 @@ bool AINotify(object *obj, uint8_t notify_type, void *info) {
   if (Demo_flags == DF_PLAYBACK) {
     return false;
   }
+#ifdef __DREAMCAST__
+  ObjWake(obj);
+#endif
   ASSERT(obj);
   ASSERT(notify_type >= 0 && notify_type < 32);
 
@@ -3865,6 +3868,23 @@ void AIInitAll() {
   LOG_DEBUG << "Done Initializing AI systems";
 }
 
+#ifdef __DREAMCAST__
+// Robots reconsider things every few seconds, which looks at many objects and rooms. After a slow frame all of them would
+// be due at once, which makes the next one slow as well, so this limits how many do it in each frame. The others wait.
+class ai_frame_budget {
+  int max, used = 0, frame = -1;
+
+public:
+  explicit ai_frame_budget(int max) : max(max) {}
+  bool Take() {
+    if (frame != FrameCount)
+      frame = FrameCount, used = 0;
+    return used++ < max;
+  }
+};
+static ai_frame_budget Memory_budget(1), Target_budget(3), Vis_budget(8);
+#endif
+
 void AICheckTargetVis(object *obj) {
   ai_frame *ai_info = obj->ai_info;
   object *target = ObjGet(ai_info->target_handle);
@@ -3887,7 +3907,12 @@ void AICheckTargetVis(object *obj) {
 
   LOG_DEBUG_IF(AI_debug_robot_do && (OBJNUM(obj) == AI_debug_robot_index)) << "AI Note: Vis 2";
 
+#ifdef __DREAMCAST__
+  // It's the same both ways. As most robots have the same target, this only needs one row of the table.
+  if (!BOA_IsVisible(target->roomnum, obj->roomnum)) {
+#else
   if (!BOA_IsVisible(obj->roomnum, target->roomnum)) {
+#endif
     ai_info->status_reg &= ~AISR_SEES_GOAL;
     return;
   }
@@ -3941,7 +3966,11 @@ void AICheckTargetVis(object *obj) {
 
   // Can I see the target?
   if (Gametime - ai_info->last_see_target_time > MIN_VIS_RECENT_CHECK_INTERVAL) {
+#ifdef __DREAMCAST__
+    if (Gametime >= ai_info->next_check_see_target_time && Vis_budget.Take()) {
+#else
     if (Gametime >= ai_info->next_check_see_target_time) {
+#endif
       //			float dist;
       fvi_info hit_info;
       fvi_query fq;
@@ -5460,6 +5489,10 @@ static inline void do_awareness_based_anim_stuff(object *obj) {
   int next_anim;
   ai_frame *ai_info = obj->ai_info;
 
+  // The AI also steers players at the start of a level, whose id isn't one of an object type
+  if (!Object_info[obj->id].anim)
+    return;
+
   if (ai_info->awareness <= AWARE_BARELY) {
     if (ai_info->animation_type == AS_ALERT && ai_info->next_animation_type != AS_GOTO_ALERT_STANDING) {
       next_anim = AS_IDLE;
@@ -5834,6 +5867,10 @@ void AIDetermineTarget(object *obj) {
 
   if (Gametime < ai_info->next_target_update_time)
     return;
+#ifdef __DREAMCAST__
+  if (!Target_budget.Take())
+    return;
+#endif
 
   if (ai_info->awareness >= AWARE_BARELY)
     ai_info->next_target_update_time =
@@ -5964,7 +6001,11 @@ void AIDoMemFrame(object *obj) {
   ai_frame *ai_info = obj->ai_info;
   ai_info->mem_time_till_next_update -= Frametime;
 
+#ifdef __DREAMCAST__
+  if (ai_info->mem_time_till_next_update <= 0.0f && Memory_budget.Take()) {
+#else
   if (ai_info->mem_time_till_next_update <= 0.0f) {
+#endif
     int i;
 
     // Compute next analyze time
@@ -6206,6 +6247,33 @@ void AIDoFrame(object *obj) {
     }
   }
 
+}
+
+ai_frame *AIAllocFrame() {
+  ai_frame *ai = mem_rmalloc<ai_frame>();
+#ifdef __DREAMCAST__
+  ai->goals = mem_rmalloc<goal>(MAX_GOALS);
+#endif
+  AIClearFrame(ai);
+  return ai;
+}
+
+void AIClearFrame(ai_frame *ai) {
+#ifdef __DREAMCAST__
+  goal *goals = ai->goals;
+  memset(static_cast<void *>(goals), 0, MAX_GOALS * sizeof(goal));
+#endif
+  memset(static_cast<void *>(ai), 0, sizeof(ai_frame));
+#ifdef __DREAMCAST__
+  ai->goals = goals;
+#endif
+}
+
+void AIFreeFrame(ai_frame *ai) {
+#ifdef __DREAMCAST__
+  mem_free(ai->goals);
+#endif
+  mem_free(ai);
 }
 
 void AIFrameAll(void) {

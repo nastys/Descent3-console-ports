@@ -652,10 +652,12 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "log.h"
@@ -670,6 +672,8 @@
 #include "ddio.h"
 #include "demofile.h"
 #include "pilot.h"
+#include "player.h"
+#include "ship.h"
 #include "LoadLevel.h"
 #include "stringtable.h"
 #include "mem.h"
@@ -740,7 +744,9 @@ int MainMenu() {
   main_menu.AddItem(IDV_PLAYDEMO, KEY_D, TXT_VIEWDEMO);
   // #endif
   main_menu.AddItem(IDV_OPTIONS, KEY_O, TXT_MENUOPTIONS);
+#ifndef __DREAMCAST__ // there is only one
   main_menu.AddItem(IDV_PILOT, KEY_P, TXT_MENUPILOTS);
+#endif
   main_menu.AddItem(IDV_MULTIPLAYER, KEY_M, TXT_MENUMULTIPLAYER);
   main_menu.AddItem(IDV_CREDITS, KEY_C, TXT_MENUCREDITS);
   main_menu.AddItem(IDV_QUIT, KEY_Q, TXT_MENUQUIT, MM_ENDMENU_TYPE);
@@ -754,6 +760,11 @@ int MainMenu() {
 
   // Only check for pilot arg first time, not every tme
   static bool first_time = true;
+#ifdef __DREAMCAST__
+  if (first_time)
+    PilotUseConsolePilot();
+  first_time = false;
+#endif
   if (first_time) {
     int pilotarg = FindArg("+name");
     if (!pilotarg) {
@@ -899,6 +910,7 @@ int MainMenu() {
 //	runs command line options.
 bool ProcessCommandLine() {
   int exit_menu = 0;
+#ifndef __DREAMCAST__
   // Auto connect to a network game if the parm is there.
   if ((!Auto_connected) && (TCP_active) && (FindArg("-url"))) {
     Auto_connected = true;
@@ -1005,6 +1017,7 @@ bool ProcessCommandLine() {
     exit_menu = 1;
 #endif
   }
+#endif
   // On first load, enter mission directly if the argument is specified
   int missionArg = FindArg("-mission");
   static bool missionEntered = false;
@@ -1048,7 +1061,7 @@ static inline int count_missions(const std::vector<std::filesystem::path> &missi
   int c = 0;
 
   for (const auto &missions_directory : missions_directories) {
-    ddio_DoForeachFile(missions_directory, std::regex(".*\\.mn3"), [&c](const std::filesystem::path &path) {
+    ddio_DoForeachFile(missions_directory, std::regex(".*\\.mn3", std::regex::icase), [&c](const std::filesystem::path &path) {
       if (stricmp(PATH_TO_CSTR(path.filename()), "d3_2.mn3") == 0)
         return;
       LOG_DEBUG.printf("Mission path: %s", PATH_TO_CSTR(path));
@@ -1074,10 +1087,17 @@ static inline int generate_mission_listbox(newuiListBox *lb, std::vector<std::fi
   int c = 0;
   for (const auto &missions_directory : missions_directories) {
     ddio_DoForeachFile(
-        missions_directory, std::regex(".*\\.mn3"), [&c, &lb, &filelist](const std::filesystem::path &path) {
+        missions_directory, std::regex(".*\\.mn3", std::regex::icase), [&c, &lb, &filelist](const std::filesystem::path &path) {
           tMissionInfo msninfo{};
           if (stricmp(PATH_TO_CSTR(path.filename()), "d3_2.mn3") == 0)
           return;
+#ifdef __DREAMCAST__
+        // An SD card may have one with the same name as on the disc. The first one found is what gets opened.
+        if (std::find_if(filelist.begin(), filelist.end(), [&path](const std::filesystem::path &other) {
+              return stricmp(PATH_TO_CSTR(other), PATH_TO_CSTR(path.filename())) == 0;
+            }) != filelist.end())
+          return;
+#endif
         if (GetMissionInfo(path.filename(), &msninfo) && msninfo.name[0] && msninfo.single) {
           filelist.push_back(path.filename());
           lb->AddItem(msninfo.name);
@@ -1090,6 +1110,78 @@ static inline int generate_mission_listbox(newuiListBox *lb, std::vector<std::fi
 
   return c;
 }
+
+#ifdef __DREAMCAST__
+// Whether Start was held when A or X last chose something in a menu
+bool DC_ChosenWithStart();
+
+// The ships that someone who played up to this level would have. 'at_start' are the ones the mission begins with. The rest
+// come from the scripts of the levels before.
+static int UsualShips(int level, int at_start) {
+  int ships = at_start;
+  const auto add = [&](const char *name) {
+    const int index = FindShipName(name);
+    if (index != -1)
+      ships |= 1 << index;
+  };
+  if (!stricmp(Current_mission.filename, "d3.mn3") || !stricmp(Current_mission.filename, "d3_2.mn3")) {
+    if (level > 6)
+      add("Phoenix");
+    if (level > 9)
+      add("Magnum-AHT");
+  } else if (!stricmp(Current_mission.filename, "merc.mn3") && level > 2 && FindShipName("Black Pyro") != -1) {
+    ships = 0; // it replaces the Phoenix
+    add("Black Pyro");
+  }
+  return ships;
+}
+
+// Lets the player choose from all ships, starting with the one that would be used otherwise. Returns -1 if canceled.
+static int DisplayShipDlg() {
+  int usual = FindShipName(DEFAULT_SHIP);
+  if (usual == -1 || !PlayerIsShipAllowed(0, usual)) {
+    for (int i = 0; i < MAX_SHIPS; i++) {
+      if (Ships[i].used && PlayerIsShipAllowed(0, i)) {
+        usual = i;
+        break;
+      }
+    }
+  }
+
+  newuiTiledWindow menu;
+  menu.Create(TXT_SELECTSHIP, 0, 0, 448, 384);
+  newuiSheet *sheet = menu.GetSheet();
+  sheet->NewGroup(nullptr, 10, 0);
+  newuiListBox *listbox = sheet->AddListBox(352, 256, UID_LVLB, UILB_NOSORT);
+  sheet->NewGroup(nullptr, 160, 280, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_OK, UID_OK);
+  sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+  std::vector<int> ships;
+  int first = 0;
+  for (int i = 0; i < MAX_SHIPS; i++) {
+    // The Black Pyro is known everywhere, but its files are only there with Mercenary
+    if (!Ships[i].used || (Ships[i].cockpit_name[0] && cfexist(Ships[i].cockpit_name) == CFES_NOT_FOUND))
+      continue;
+    if (i == usual)
+      first = ships.size();
+    ships.push_back(i);
+    listbox->AddItem((std::string(Ships[i].name) + (i == usual ? " (default)" : "")).c_str());
+  }
+
+  menu.Open();
+  listbox->SetCurrentIndex(first);
+  int res, chosen = -1;
+  do {
+    res = menu.DoUI();
+    const int index = listbox->GetCurrentIndex();
+    if ((res == UID_OK || res == UID_LVLB) && index >= 0 && index < static_cast<int>(ships.size()))
+      chosen = ships[index];
+  } while (chosen == -1 && res != UID_CANCEL);
+  menu.Close();
+  menu.Destroy();
+  return chosen;
+}
+#endif
 
 bool MenuNewGame() {
   newuiTiledWindow menu;
@@ -1104,7 +1196,22 @@ bool MenuNewGame() {
 #ifdef DEMO
   mission_name = "d3demo.mn3";
 #else
-  if ((!FindArg("-mission")) && (!FirstGame) && (-1 == Current_pilot.find_mission_data(TRAINING_MISSION_NAME))) {
+  bool have_training = true;
+#ifdef __DREAMCAST__
+  // The demo doesn't have it
+  have_training = cfexist(cf_LocatePath(std::filesystem::path("missions") / "training.mn3")) != CFES_NOT_FOUND;
+#endif
+  bool any_level = false; // Holding Start while choosing New Game or a mission offers all its levels
+#ifdef __DREAMCAST__
+  any_level = DC_ChosenWithStart();
+  // A CD-R doesn't have room for everything, so there can be one with only Mercenary
+  const bool have_main = cfexist(cf_LocatePath(std::filesystem::path("missions") / "d3.mn3")) != CFES_NOT_FOUND;
+#else
+  constexpr bool have_main = true;
+#endif
+  if (any_level || !have_main) {
+    FirstGame = false; // go to the list of missions
+  } else if (have_training && (!FindArg("-mission")) && (!FirstGame) && (-1 == Current_pilot.find_mission_data(TRAINING_MISSION_NAME))) {
 
     FirstGame = true;
     mission_name = "training.mn3";
@@ -1153,7 +1260,7 @@ bool MenuNewGame() {
       break;
     }
   }
-  if (!found) {
+  if (!found && have_main) {
     filelist.emplace_back("d3.mn3");
     msn_lb->AddItem(TXT_MAINMISSION);
     n_missions++;
@@ -1210,6 +1317,9 @@ redo_newgame_menu:
     if (index >= 0 && index < filelist.size()) {
       nameptr = filelist[index];
     }
+#ifdef __DREAMCAST__
+    PlayerResetShipPermissions(-1, true); // another mission may have been chosen before
+#endif
     if (nameptr.empty() || !LoadMission(nameptr)) {
       DoMessageBox(TXT_ERROR, TXT_ERRLOADMSN, MSGBOX_OK);
       retval = false;
@@ -1224,6 +1334,14 @@ redo_newgame_menu:
       highest = PilotGetHighestLevelAchieved(&Current_pilot, Current_mission.name);
       highest = std::min(highest + 1, Current_mission.num_levels);
 #endif
+#ifdef __DREAMCAST__
+      const int reached = PilotGetHighestLevelAchieved(&Current_pilot, Current_mission.name);
+      const int first_ships = Players[0].ship_permissions;
+      DC_First_ship = -1;
+      if (any_level || DC_ChosenWithStart())
+        highest = Current_mission.num_levels;
+    choose_level:
+#endif
       if (highest > 1) {
         int start_level = DisplayLevelWarpDlg(highest);
         if (start_level == -1) {
@@ -1232,6 +1350,17 @@ redo_newgame_menu:
           Current_mission.cur_level = start_level;
           // pull out the ship permissions and use them
           Players[0].ship_permissions = GetPilotShipPermissions(&Current_pilot, Current_mission.name);
+#ifdef __DREAMCAST__
+          if (reached == 0 || start_level > reached + 1)
+            Players[0].ship_permissions = UsualShips(start_level, first_ships);
+          // Holding Start again while choosing the level offers all ships
+          if (DC_ChosenWithStart()) {
+            DC_First_ship = DisplayShipDlg();
+            if (DC_First_ship == -1)
+              goto choose_level;
+            Players[0].ship_permissions |= 1 << DC_First_ship;
+          }
+#endif
         }
       }
       // go into game mode.

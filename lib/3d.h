@@ -211,6 +211,7 @@ struct g3Codes {
 // flags for point structure
 #define PF_PROJECTED 1  // has been projected, so sx,sy valid
 #define PF_FAR_ALPHA 2  // past fog zone
+#define PF_TRANSFORMED 2 // Dreamcast: p3_vec is what the renderer needs, as long as the matrix is number p3_pad
 #define PF_TEMP_POINT 4 // created during clip
 #define PF_UV 8         // has uv values set
 #define PF_L 16         // has lighting values set
@@ -300,6 +301,9 @@ bool g3_CheckNormalFacing(vector *v, vector *norm);
 
 // rotates a point. returns codes.  does not check if already rotated
 uint8_t g3_RotatePoint(g3Point *dest, vector *src);
+
+// rotates many points, and also projects them if asked to. The same as calling the functions for each of them
+void g3_RotatePoints(g3Point *dest, vector *src, int count, bool project);
 
 // projects a point
 void g3_ProjectPoint(g3Point *point);

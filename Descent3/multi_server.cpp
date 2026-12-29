@@ -626,6 +626,7 @@
 
 #include <algorithm>
 
+#include "split_screen.h"
 #include "args.h"
 #include "multi.h"
 #include "multi_server.h"
@@ -669,21 +670,22 @@
 #include "psrand.h"
 #include "polymodel.h"
 #include "init.h"
+#include "mem.h"
 
 void MultiProcessShipChecksum(MD5 *md5, int ship_index);
 
 int GameDLLGetConnectingPlayersTeam(int slot);
 
-int Moved_robots[MAX_NET_PLAYERS][MAX_CHANGED_OBJECTS];
+VM_BSS int Moved_robots[MAX_NET_PLAYERS][MAX_CHANGED_OBJECTS];
 uint16_t Num_moved_robots[MAX_NET_PLAYERS];
 
-int Changed_anim[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
+VM_BSS int Changed_anim[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
 uint16_t Num_changed_anim[MAX_NET_PLAYERS];
 
-int Changed_wb_anim[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
+VM_BSS int Changed_wb_anim[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
 uint16_t Num_changed_wb_anim[MAX_NET_PLAYERS];
 
-int Changed_turret[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
+VM_BSS int Changed_turret[MAX_CHANGED_OBJECTS][MAX_NET_PLAYERS];
 uint16_t Num_changed_turret[MAX_NET_PLAYERS];
 
 float last_sent_bytes[MAX_NET_PLAYERS];
@@ -1041,7 +1043,7 @@ void MultiSendPlayerDisconnect(int slot) {
 // Server only
 void MultiDisconnectDeadPlayers() {
   for (int i = 0; i < MAX_NET_PLAYERS; i++) {
-    if (i == Player_num)
+    if (i == Player_num || IsSecondPlayer(i))
       continue;
 
     if (NetPlayers[i].flags & NPF_CONNECTED) {
@@ -1821,7 +1823,7 @@ void MultiSendReliablyToAllExcept(int except, uint8_t *data, int size, int seq_t
       continue;
 
     // Don't send to these clowns
-    if (i == except || i == Player_num)
+    if (i == except || i == Player_num || IsSecondPlayer(i))
       continue;
 
     if (NetPlayers[i].sequence >= seq_threshold && NetPlayers[i].sequence != NETSEQ_LEVEL_END)
@@ -1838,7 +1840,7 @@ void MultiSendToAllExcept(int except, uint8_t *data, int size, int seq_threshold
       continue;
 
     // Don't send to these clowns
-    if (i == except || i == Player_num)
+    if (i == except || i == Player_num || IsSecondPlayer(i))
       continue;
 
     if (seq_threshold == -1 || (NetPlayers[i].sequence >= seq_threshold && NetPlayers[i].sequence != NETSEQ_LEVEL_END))
@@ -1977,7 +1979,15 @@ void MultiCheckToRespawnPowerups() {
 extern int Multi_occluded;
 // Sends out positional updates based on clients pps
 void MultiSendPositionalUpdates(int to_slot) {
+  // Positions share packets, as there can be thousands of them per second
   uint8_t data[MAX_GAME_DATA_SIZE];
+  int count = 0;
+  constexpr int MAX_UPDATE_SIZE = 100; // position, firing and guided missile of one player
+  const auto send = [&] {
+    if (count > 0)
+      nw_Send(&NetPlayers[to_slot].addr, data, count, 0);
+    count = 0;
+  };
 
   // Figure out if we should send positional updates to players
   for (int i = 0; i < MAX_PLAYERS; i++) {
@@ -2112,10 +2122,13 @@ void MultiSendPositionalUpdates(int to_slot) {
       if (send_position) {
         Multi_visible_players[to_slot] |= (1 << i);
 
-        int count = MultiStuffPosition(i, data);
-        NetPlayers[to_slot].total_bytes_sent += count;
+        if (count + MAX_UPDATE_SIZE > MAX_GAME_DATA_SIZE)
+          send();
+        int add_count = MultiStuffPosition(i, &data[count]);
+        NetPlayers[to_slot].total_bytes_sent += add_count;
+        count += add_count;
 
-        int add_count = 0;
+        add_count = 0;
         // Send firing if needed
         if (Player_fire_packet[i].fired_on_this_frame == PFP_FIRED)
           add_count = MultiStuffPlayerFire(i, &data[count]);
@@ -2128,12 +2141,11 @@ void MultiSendPositionalUpdates(int to_slot) {
 
         ASSERT(count < MAX_GAME_DATA_SIZE);
 
-        nw_Send(&NetPlayers[to_slot].addr, data, count, 0);
-
         // TODO: SEND RELIABLE WEAPON FIRE HERE
         if (Player_fire_packet[i].fired_on_this_frame == PFP_FIRED_RELIABLE) {
-          count = MultiStuffPlayerFire(i, data);
-          nw_SendReliable(NetPlayers[to_slot].reliable_socket, data, count, true);
+          send(); // so that it arrives after the position
+          const int size = MultiStuffPlayerFire(i, data);
+          nw_SendReliable(NetPlayers[to_slot].reliable_socket, data, size, true);
         }
       } else {
         Multi_visible_players[to_slot] &= ~(1 << i);
@@ -2141,6 +2153,7 @@ void MultiSendPositionalUpdates(int to_slot) {
       }
     }
   }
+  send();
 }
 
 // Figures out which robots have moved since the last time this player slot was updated
@@ -2602,7 +2615,9 @@ void MultiDoServerFrame() {
       }
     }
 
-    if (i == Player_num) {
+    if (i == Player_num || IsSecondPlayer(i)) {
+      if (i != Player_num)
+        Player_count++;
 
       // START: code to fix clients not hearing server omega damage
       // Note the code here to keep us from sending the damage every frame.  Since NetPlayers[].pps doesn't

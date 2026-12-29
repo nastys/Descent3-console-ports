@@ -433,6 +433,7 @@
 #include <cstdarg>
 #include <cstdint>
 
+#include "split_screen.h"
 #include "osiris_predefs.h"
 #include "object.h"
 #include "log.h"
@@ -1563,7 +1564,7 @@ void osipf_ObjectValue(int handle, char op, char var_handle, void *ptr, int inde
     if (op == VF_GET)
       (*(float *)ptr) = Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].from;
     else if (op == VF_SET)
-      Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].from = (*(float *)ptr);
+      AnimForWriting(&Object_info[obj->id], obj->ai_info->movement_type)[index].from = (*(float *)ptr);
     break;
   case OBJSV_F_ANIM_END:
     if (obj->control_type != CT_AI)
@@ -1572,7 +1573,7 @@ void osipf_ObjectValue(int handle, char op, char var_handle, void *ptr, int inde
     if (op == VF_GET)
       (*(float *)ptr) = Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].to;
     else if (op == VF_SET)
-      Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].to = (*(float *)ptr);
+      AnimForWriting(&Object_info[obj->id], obj->ai_info->movement_type)[index].to = (*(float *)ptr);
     break;
   case OBJSV_F_ANIM_TIME:
     if (obj->control_type != CT_AI)
@@ -1581,7 +1582,7 @@ void osipf_ObjectValue(int handle, char op, char var_handle, void *ptr, int inde
     if (op == VF_GET)
       (*(float *)ptr) = Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].spc;
     else if (op == VF_SET)
-      Object_info[obj->id].anim[obj->ai_info->movement_type].elem[index].spc = (*(float *)ptr);
+      AnimForWriting(&Object_info[obj->id], obj->ai_info->movement_type)[index].spc = (*(float *)ptr);
     break;
 
   case OBJV_C_VIRUS_INFECTED: {
@@ -3376,13 +3377,19 @@ int osipf_FindTriggerName(const char *name) {
 }
 
 int osipf_FindObjectName(const char *name) {
+#ifdef __DREAMCAST__
+  const int objnum = ObjFindName(name);
+  return objnum >= 0 ? Objects[objnum].handle : OBJECT_HANDLE_NONE;
+#else
   for (int i = 0; i < MAX_OBJECTS; i++) {
     if (Objects[i].type != OBJ_NONE && Objects[i].name != nullptr) {
-      if (!stricmp(name, Objects[i].name))
+      if (!stricmp(name, Objects[i].name)) {
         return Objects[i].handle;
+      }
     }
   }
   return OBJECT_HANDLE_NONE;
+#endif
 }
 
 int osipf_GetTriggerRoom(int trigger_id) {
@@ -3400,12 +3407,17 @@ int osipf_GetTriggerFace(int trigger_id) {
 }
 
 int osipf_FindDoorName(const char *name) {
+#ifdef __DREAMCAST__
+  const int objnum = ObjFindName(name, OBJ_DOOR);
+  return objnum >= 0 ? Objects[objnum].handle : OBJECT_HANDLE_NONE;
+#else
   for (int i = 0; i <= MAX_OBJECTS; i++) {
     if (Objects[i].type == OBJ_DOOR && Objects[i].name && !stricmp(Objects[i].name, name)) {
       return Objects[i].handle;
     }
   }
   return OBJECT_HANDLE_NONE;
+#endif
 }
 
 int osipf_FindTextureName(const char *name) { return FindTextureName(IGNORE_TABLE(name)); }
@@ -3438,6 +3450,7 @@ bool osipf_IsShipEnabled(char *ship_name) {
 
 // turns the given player into AI mode or back to regular control mode
 void osipf_SetPlayerControlMode(int pnum, bool set_to_ai) {
+  AsPlayer as(pnum);
   ASSERT(pnum >= 0 && pnum < MAX_PLAYERS);
   if (pnum < 0 || pnum >= MAX_PLAYERS)
     return;

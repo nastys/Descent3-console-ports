@@ -440,6 +440,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 #include "chrono_timer.h"
 #include "descent.h"
@@ -516,7 +517,11 @@ struct old_file {
   uint8_t type;
   char name[PAGENAME_LEN];
 };
+#ifdef __DREAMCAST__
+#define MAX_OLDFILE_ELEMENTS 1 // only used by the editor
+#else
 #define MAX_OLDFILE_ELEMENTS 10000
+#endif
 int Num_old_files = 0;
 old_file *OldFiles;
 const char *PageNames[] = {"Unknown",     "Texture", "Weapon",   "Robot", "Powerup",        "Door",
@@ -622,6 +627,73 @@ int mng_InitTableFiles() {
   return 1;
 }
 // Loads our tables
+#ifdef __DREAMCAST__
+// Where the pages of the table files are, while those load. Pages refer to others which come later, and looking for each
+// by reading the file up to there would take most of the time it takes to start the game.
+struct PageDirectory {
+  struct Entry {
+    uint32_t name; // hash of it
+    uint32_t type : 8, offset : 24;
+  };
+  int lib_handle;
+  uint32_t lib_offset, size;
+  std::vector<Entry> pages; // in the order of the file
+};
+static std::vector<PageDirectory> Page_directories;
+static bool Use_page_directories = false;
+
+static uint32_t HashPageName(const char *name) {
+  uint32_t hash = 2166136261u;
+  for (; *name; name++)
+    hash = (hash ^ static_cast<uint8_t>(tolower(static_cast<uint8_t>(*name)))) * 16777619u;
+  return hash;
+}
+
+static const PageDirectory &GetPageDirectory(CFILE *infile) {
+  for (const PageDirectory &d : Page_directories) {
+    if (d.lib_handle == infile->lib_handle && d.lib_offset == infile->lib_offset && d.size == infile->size)
+      return d;
+  }
+  PageDirectory d{infile->lib_handle, infile->lib_offset, infile->size, {}};
+  cfseek(infile, 0, SEEK_SET);
+  while (!cfeof(infile)) {
+    const uint32_t offset = cftell(infile);
+    const uint8_t type = cf_ReadByte(infile);
+    const int len = cf_ReadInt(infile);
+    if (len < 4)
+      break; // damaged
+    char name[PAGENAME_LEN];
+    cf_ReadShort(infile); // version
+    if (type == PAGETYPE_GENERIC)
+      cf_ReadByte(infile); // type of object
+    cf_ReadString(name, PAGENAME_LEN, infile);
+    d.pages.push_back({HashPageName(name), type, offset});
+    cfseek(infile, offset + 1 + len, SEEK_SET);
+  }
+  Page_directories.push_back(std::move(d));
+  return Page_directories.back();
+}
+#endif
+
+void mng_SeekToPage(CFILE *infile, uint8_t pagetype, const char *name, int offset) {
+#ifdef __DREAMCAST__
+  // Offsets have to fit, and files on their own have no library to tell them apart
+  if (Use_page_directories && infile->lib_handle != -1 && infile->size < (1 << 24)) {
+    const uint32_t hash = HashPageName(name);
+    for (const auto &page : GetPageDirectory(infile).pages) {
+      if (page.name == hash && page.type == pagetype && page.offset >= static_cast<uint32_t>(offset)) {
+        cfseek(infile, page.offset, SEEK_SET);
+        return;
+      }
+    }
+    cfseek(infile, 0, SEEK_END); // it isn't there
+    return;
+  }
+#endif
+  if (offset)
+    cfseek(infile, offset, SEEK_SET);
+}
+
 int mng_LoadTableFiles(int show_progress) {
   if (Network_up) {
     LockList = mem_rmalloc<mngs_Pagelock>(MAX_LOCKLIST_ELEMENTS);
@@ -640,12 +712,19 @@ int mng_LoadTableFiles(int show_progress) {
   if (Fast_load_trick && !FindArg("-filter"))
     Network_up = 0;
 
+#ifdef __DREAMCAST__
+  Use_page_directories = true;
+#endif
   ret1 = mng_LoadNetPages(show_progress);
   if (Fast_load_trick) {
     Network_up = 1;
     Fast_load_trick = 0;
   }
   ret2 = mng_LoadLocalPages();
+#ifdef __DREAMCAST__
+  Use_page_directories = false;
+  std::vector<PageDirectory>().swap(Page_directories);
+#endif
   if (Network_up) {
     Starting_editor = 0;
     Num_locklist = 0;
@@ -983,12 +1062,12 @@ void mng_DisplayLockList(char *name) {
 #endif
 }
 // Declare these here because it's too big to put on the stack on the Mac
-static mngs_texture_page texpage;
+VM_BSS static mngs_texture_page texpage;
 static mngs_door_page doorpage;
-static mngs_generic_page genericpage;
+VM_BSS static mngs_generic_page genericpage;
 static mngs_sound_page soundpage;
 static mngs_megacell_page megacellpage;
-static mngs_ship_page shippage;
+VM_BSS static mngs_ship_page shippage;
 static mngs_weapon_page weaponpage;
 static mngs_gamefile_page gamefilepage;
 // IF YOU ADD ANY NEW PAGETYPE YOU MUST CHANGE THE FUNCTIONS LISTED UNDER THIS LINE

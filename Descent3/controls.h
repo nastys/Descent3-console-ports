@@ -191,6 +191,11 @@ class pilot;
 const int NUM_CTLFUNCS_DEMOv1_0 = 63;
 const int NUM_CONTROLLER_FUNCTIONS = 73;
 
+#ifdef __DREAMCAST__
+// Set by the menu of items, to use the current one once the game continues
+extern bool Use_item_after_menu;
+#endif
+
 const int ctfFORWARD_THRUSTAXIS = 0, ctfFORWARD_THRUSTKEY = 1, ctfREVERSE_THRUSTKEY = 2, ctfUP_THRUSTAXIS = 3,
           ctfUP_THRUSTKEY = 4, ctfDOWN_THRUSTKEY = 5, ctfRIGHT_THRUSTAXIS = 6, ctfRIGHT_THRUSTKEY = 7,
           ctfLEFT_THRUSTKEY = 8, ctfPITCH_DOWNAXIS = 9, ctfPITCH_DOWNKEY = 10, ctfPITCH_UPKEY = 11,

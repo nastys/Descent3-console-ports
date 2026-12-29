@@ -401,8 +401,7 @@ int mng_FindSpecificDoorPage(char *name, mngs_door_page *doorpage, int offset) {
     return 0;
   }
 
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_DOOR, name, offset);
 
   // Read in the entire page file until we find the page we want
   while (!done) {

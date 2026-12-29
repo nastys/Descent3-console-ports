@@ -23,7 +23,13 @@
 
 #include "fix.h"
 
+#include "paged_array.h"
+
+#ifdef __DREAMCAST__
+#define MAX_PROC_ELEMENTS 4000
+#else
 #define MAX_PROC_ELEMENTS 8000
+#endif
 
 // Fire procedurals
 #define PROC_NONE 0
@@ -61,7 +67,11 @@ struct dynamic_proc_element {
   int16_t prev, next;
 };
 
+#ifdef __DREAMCAST__
+extern paged_array<dynamic_proc_element, MAX_PROC_ELEMENTS, 7> DynamicProcElements;
+#else
 extern dynamic_proc_element DynamicProcElements[];
+#endif
 extern const char *ProcNames[], *WaterProcNames[];
 
 extern uint16_t DefaultProcPalette[];

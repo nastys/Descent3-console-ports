@@ -170,6 +170,34 @@ int Lightmap_debug_subnum = -1;
 int Lightmap_debug_facenum = -1;
 int Lightmap_debug_model = -1;
 
+#ifdef __DREAMCAST__
+// Works out where the light comes from in terms of a face's texture. Returns whether the face has bumps.
+static bool SetBumpLight(const bsp_info *sm, const polyface *fp, const texture *texp) {
+  if (!Polymodel_use_effect || !(Polymodel_effect.type & PEF_BUMPMAPPED) || !texp || fp->nverts < 3 ||
+      Polymodel_light_type != POLYMODEL_LIGHTING_GOURAUD ||
+      (texp->flags & (TF_ALPHA | TF_SATURATE | TF_LIGHT | TF_ANIMATED | TF_PROCEDURAL)))
+    return false;
+  const vector &origin = sm->verts[fp->vertnums[0]];
+  const vector side1 = sm->verts[fp->vertnums[1]] - origin, side2 = sm->verts[fp->vertnums[2]] - origin;
+  const float du1 = fp->u[1] - fp->u[0], dv1 = fp->v[1] - fp->v[0];
+  const float du2 = fp->u[2] - fp->u[0], dv2 = fp->v[2] - fp->v[0];
+  const float area = du1 * dv2 - du2 * dv1;
+  if (area == 0)
+    return false;
+  // The directions in which u and v grow. How far doesn't matter.
+  const float sign = area < 0 ? -1.0f : 1.0f;
+  vector u_axis = (side1 * dv2 - side2 * dv1) * sign, v_axis = (side2 * du1 - side1 * du2) * sign;
+  vm_NormalizeVectorFast(&u_axis);
+  vm_NormalizeVectorFast(&v_axis);
+  vector light = Polymodel_bump_pos - origin;
+  vm_NormalizeVectorFast(&light);
+  const float along_u = vm_Dot3Product(light, u_axis), along_v = vm_Dot3Product(light, v_axis);
+  const float strength = std::min(1.0f, sqrtf(along_u * along_u + along_v * along_v));
+  rend_SetBumpmapReadyState(1, rend_PackBumpLight(strength, atan2f(along_v, along_u)));
+  return true;
+}
+#endif
+
 inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
 
   g3Point *pointlist[100];
@@ -204,6 +232,9 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
         LightmapInfo[Polylighting_lightmap_object->lightmap_faces[modelnum][facenum].lmi_handle].lm_handle);
   }
 
+#ifdef __DREAMCAST__
+  const bool bumped = SetBumpLight(sm, fp, texp);
+#else
   // Do bump mapping
   if ((Polymodel_effect.type & PEF_BUMPMAPPED) && texp && texp->bumpmap != -1 &&
       Polymodel_light_type == POLYMODEL_LIGHTING_GOURAUD) {
@@ -212,6 +243,7 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
     if ((GameTextures[fp->texnum].flags & TF_SMOOTH_SPECULAR))
       smooth = 1;
   }
+#endif
 
   float uchange = 0, vchange = 0;
 
@@ -241,9 +273,10 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
     if (texp) {
       p->p3_uvl.u = fp->u[t] + uchange;
       p->p3_uvl.v = fp->v[t] + vchange;
-      p->p3_uvl.a = sm->alpha[fp->vertnums[t]];
+      p->p3_uvl.a = sm->alpha ? sm->alpha[fp->vertnums[t]] : 1.0f;
       p->p3_flags |= PF_UV + PF_RGBA + PF_L;
 
+#ifndef __DREAMCAST__
       // Assign bump mapping coords
       if ((Polymodel_effect.type & PEF_BUMPMAPPED) && texp->bumpmap != -1 &&
           Polymodel_light_type == POLYMODEL_LIGHTING_GOURAUD) {
@@ -280,6 +313,7 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
         p->p3_uvl.u2 = val;
         p->p3_uvl.v2 = val;
       }
+#endif
     }
 
     if (Polymodel_light_type == POLYMODEL_LIGHTING_LIGHTMAP) {
@@ -300,7 +334,7 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
 
   // If there is a texture, set it up
   if (texp) {
-    bm_handle = GetTextureBitmap(texp - GameTextures, 0);
+    bm_handle = GetTextureBitmap(TableIndex(GameTextures, texp), 0);
 
     rend_SetTextureType(TT_LINEAR);
     if (Polymodel_light_type == POLYMODEL_LIGHTING_GOURAUD)
@@ -314,7 +348,7 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
 
     // Setup custom color if there is one
     if (Polymodel_use_effect && (Polymodel_effect.type & PEF_CUSTOM_COLOR) &&
-        (texp - GameTextures) == Multicolor_texture) {
+        TableIndex(GameTextures, texp) == Multicolor_texture) {
       int r, g, b;
 
       rend_SetLighting(LS_FLAT_GOURAUD);
@@ -392,10 +426,15 @@ inline void RenderSubmodelFace(poly_model *pm, bsp_info *sm, int facenum) {
   if (triface)
     g3_SetTriangulationTest(0);
 
+#ifdef __DREAMCAST__
+  if (bumped)
+    rend_SetBumpmapReadyState(0, 0);
+#else
   if (texp && (Polymodel_effect.type & PEF_BUMPMAPPED) && texp->bumpmap != -1 &&
       Polymodel_light_type == POLYMODEL_LIGHTING_GOURAUD) {
     rend_SetBumpmapReadyState(0, 0);
   }
+#endif
 
 #ifdef _DEBUG
   if (Polymodel_outline_mode)
@@ -884,8 +923,7 @@ void RotateModelPoints(poly_model *pm, bsp_info *sm) {
         g3_RotatePoint(&Robot_points[i], &vec);
       }
     } else {
-      for (int i = 0; i < sm->nverts; i++)
-        g3_RotatePoint(&Robot_points[i], &sm->verts[i]);
+      g3_RotatePoints(Robot_points, sm->verts, sm->nverts, false);
     }
   } else if (Polymodel_light_type == POLYMODEL_LIGHTING_LIGHTMAP) {
     if ((Polymodel_use_effect && (Polymodel_effect.type & PEF_DEFORM)) || (sm->flags & SOF_JITTER)) {
@@ -901,8 +939,8 @@ void RotateModelPoints(poly_model *pm, bsp_info *sm) {
         Robot_points[i].p3_b = 1.0;
       }
     } else {
+      g3_RotatePoints(Robot_points, sm->verts, sm->nverts, false);
       for (int i = 0; i < sm->nverts; i++) {
-        g3_RotatePoint(&Robot_points[i], &sm->verts[i]);
         Robot_points[i].p3_r = 1.0;
         Robot_points[i].p3_g = 1.0;
         Robot_points[i].p3_b = 1.0;
@@ -919,7 +957,7 @@ void RotateModelPoints(poly_model *pm, bsp_info *sm) {
           g3_RotatePoint(&Robot_points[i], &vec);
 
           vector normvec = sm->vertnorms[i];
-          val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0) / 2;
+          val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0f) * 0.5f;
 
           Robot_points[i].p3_r = Polymodel_effect.r * val * Polylighting_static_red;
           Robot_points[i].p3_g = Polymodel_effect.g * val * Polylighting_static_green;
@@ -935,17 +973,17 @@ void RotateModelPoints(poly_model *pm, bsp_info *sm) {
             g3_RotatePoint(&Robot_points[i], &vec);
 
             vector normvec = sm->vertnorms[i];
-            val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0) / 2;
+            val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0f) * 0.5f;
 
             Robot_points[i].p3_r = Polymodel_effect.r * val * Polylighting_static_red;
             Robot_points[i].p3_g = Polymodel_effect.g * val * Polylighting_static_green;
             Robot_points[i].p3_b = Polymodel_effect.b * val * Polylighting_static_blue;
           }
         } else {
+          g3_RotatePoints(Robot_points, sm->verts, sm->nverts, false);
           for (int i = 0; i < sm->nverts; i++) {
-            g3_RotatePoint(&Robot_points[i], &sm->verts[i]);
             vector normvec = sm->vertnorms[i];
-            float val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0) / 2;
+            float val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0f) * 0.5f;
 
             Robot_points[i].p3_r = Polymodel_effect.r * val * Polylighting_static_red;
             Robot_points[i].p3_g = Polymodel_effect.g * val * Polylighting_static_green;
@@ -962,17 +1000,17 @@ void RotateModelPoints(poly_model *pm, bsp_info *sm) {
 
           g3_RotatePoint(&Robot_points[i], &vec);
           vector normvec = sm->vertnorms[i];
-          val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0) / 2;
+          val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0f) * 0.5f;
 
           Robot_points[i].p3_r = val * Polylighting_static_red;
           Robot_points[i].p3_g = val * Polylighting_static_green;
           Robot_points[i].p3_b = val * Polylighting_static_blue;
         }
       } else {
+        g3_RotatePoints(Robot_points, sm->verts, sm->nverts, false);
         for (int i = 0; i < sm->nverts; i++) {
-          g3_RotatePoint(&Robot_points[i], &sm->verts[i]);
           vector normvec = sm->vertnorms[i];
-          float val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0) / 2;
+          float val = (-vm_DotProduct(Polymodel_light_direction, &normvec) + 1.0f) * 0.5f;
 
           Robot_points[i].p3_r = val * Polylighting_static_red;
           Robot_points[i].p3_g = val * Polylighting_static_green;
@@ -1132,7 +1170,7 @@ int RenderPolygonModel(poly_model *pm, uint32_t f_render_sub) {
 
 float ComputeDefaultSizeFunc(int handle, float *size_ptr, vector *offset_ptr, bool f_use_all_frames) {
   poly_model *pm;
-  matrix m;
+  matrix rotations[MAX_SUBOBJECTS]; // of each submodel in the current frame
   float normalized_time[MAX_SUBOBJECTS];
   int model_index, sm_vert_index, frame_index;
   float cur_dist;
@@ -1164,6 +1202,11 @@ float ComputeDefaultSizeFunc(int handle, float *size_ptr, vector *offset_ptr, bo
       SetNormalizedTimeAnim(frame_index, normalized_time, pm);
 
       SetModelAnglesAndPos(pm, normalized_time);
+      for (model_index = 0; model_index < pm->n_models; model_index++) {
+        const angvec &angs = pm->submodel[model_index].angs;
+        vm_AnglesToMatrix(&rotations[model_index], angs.p(), angs.h(), angs.b());
+        vm_TransposeMatrix(&rotations[model_index]);
+      }
 
       for (model_index = 0; model_index < pm->n_models; model_index++) {
         bsp_info *sm = &pm->submodel[model_index];
@@ -1181,10 +1224,7 @@ float ComputeDefaultSizeFunc(int handle, float *size_ptr, vector *offset_ptr, bo
           while (mn != -1) {
             vector tpnt;
 
-            vm_AnglesToMatrix(&m, pm->submodel[mn].angs.p(), pm->submodel[mn].angs.h(), pm->submodel[mn].angs.b());
-            vm_TransposeMatrix(&m);
-
-            tpnt = pnt * m;
+            tpnt = pnt * rotations[mn];
 
             pnt = tpnt + pm->submodel[mn].offset + pm->submodel[mn].mod_pos;
 
@@ -1234,6 +1274,11 @@ float ComputeDefaultSizeFunc(int handle, float *size_ptr, vector *offset_ptr, bo
     SetNormalizedTimeAnim(frame_index, normalized_time, pm);
 
     SetModelAnglesAndPos(pm, normalized_time);
+    for (model_index = 0; model_index < pm->n_models; model_index++) {
+      const angvec &angs = pm->submodel[model_index].angs;
+      vm_AnglesToMatrix(&rotations[model_index], angs.p(), angs.h(), angs.b());
+      vm_TransposeMatrix(&rotations[model_index]);
+    }
 
     for (model_index = 0; model_index < pm->n_models; model_index++) {
       bsp_info *sm = &pm->submodel[model_index];
@@ -1251,10 +1296,7 @@ float ComputeDefaultSizeFunc(int handle, float *size_ptr, vector *offset_ptr, bo
         while (mn != -1) {
           vector tpnt;
 
-          vm_AnglesToMatrix(&m, pm->submodel[mn].angs.p(), pm->submodel[mn].angs.h(), pm->submodel[mn].angs.b());
-          vm_TransposeMatrix(&m);
-
-          tpnt = pnt * m;
+          tpnt = pnt * rotations[mn];
 
           pnt = tpnt + pm->submodel[mn].offset + pm->submodel[mn].mod_pos;
 

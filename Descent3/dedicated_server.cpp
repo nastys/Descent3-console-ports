@@ -136,7 +136,9 @@
 typedef int socklen_t;
 #endif
 
+#ifndef __DREAMCAST__
 bool Dedicated_server = false;
+#endif
 
 static int Dedicated_start_level = 1;
 static int Dummy_dedicated_var;
@@ -364,7 +366,9 @@ void StartDedicatedServer() {
   if (!t)
     return;
 
+#ifndef __DREAMCAST__
   Dedicated_server = true;
+#endif
 }
 
 // Sets the value for a cvar NONE type

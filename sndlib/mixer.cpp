@@ -22,6 +22,9 @@
 #include "log.h"
 #include "ssl_lib.h"
 #include "mixer.h"
+#ifdef __DREAMCAST__
+#include "aica_mixer.h"
+#endif
 #include "pserror.h"
 
 #define MIN_SOUND_MIX_VOLUME 0.0f
@@ -132,6 +135,12 @@ void software_mixer::StreamMixer(char *ptr, int len) {
   // Mix the sound slots
   while (current_slot < (*m_max_sounds_available)) {
     sound_buffer_info *cur_buf = &m_sound_cache[current_slot];
+#ifdef __DREAMCAST__
+    if (aica_UpdateSlot(current_slot, cur_buf)) {
+      current_slot++;
+      continue;
+    }
+#endif
     int num_samples = buff_len;
     mixer_buffer16 = (int16_t *)ptr;
     f_mono = true;

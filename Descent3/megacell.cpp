@@ -38,12 +38,13 @@
 */
 
 #include "pserror.h"
+#include "mem.h"
 #include "megacell.h"
 #include "bitmap.h"
 #include <stdarg.h>
 #include <string.h>
 
-megacell Megacells[MAX_MEGACELLS];
+megacell Megacells[MAX_MEGACELLS] VM_BSS;
 int Num_megacells = 0;
 
 // Sets all megacells to unused

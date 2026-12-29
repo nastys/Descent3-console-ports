@@ -1647,7 +1647,9 @@
 #include <filesystem>
 #include <string>
 
+#include "split_screen.h"
 #include "chrono_timer.h"
+#include "mem.h"
 #include "pserror.h"
 #include "player.h"
 #include "game.h"
@@ -1722,7 +1724,7 @@ int Multi_packet_tracking[255];
 
 // This is for clearing lightmapped objects on the client/server
 int Num_client_lm_objects, Num_server_lm_objects;
-uint16_t Client_lightmap_list[MAX_OBJECTS], Server_lightmap_list[MAX_OBJECTS];
+VM_BSS uint16_t Client_lightmap_list[MAX_OBJECTS], Server_lightmap_list[MAX_OBJECTS];
 
 // This is for breakable glass
 uint16_t Broke_glass_rooms[MAX_BROKE_GLASS], Broke_glass_faces[MAX_BROKE_GLASS];
@@ -1731,15 +1733,15 @@ int Num_broke_glass = 0;
 // This is for getting out a menu if in multiplayer
 bool Multi_bail_ui_menu = false;
 
-uint32_t Multi_generic_match_table[MAX_OBJECT_IDS];
+VM_BSS uint32_t Multi_generic_match_table[MAX_OBJECT_IDS];
 uint32_t Multi_weapon_match_table[MAX_WEAPONS];
-uint8_t Multi_receive_buffer[MAX_RECEIVE_SIZE];
+VM_BSS uint8_t Multi_receive_buffer[MAX_RECEIVE_SIZE];
 
-uint8_t Multi_send_buffer[MAX_NET_PLAYERS][MAX_GAME_DATA_SIZE];
+VM_BSS uint8_t Multi_send_buffer[MAX_NET_PLAYERS][MAX_GAME_DATA_SIZE];
 int Multi_send_size[MAX_NET_PLAYERS];
 
 player_fire_packet Player_fire_packet[MAX_NET_PLAYERS];
-float Multi_last_sent_time[MAX_NET_PLAYERS][MAX_NET_PLAYERS];
+VM_BSS float Multi_last_sent_time[MAX_NET_PLAYERS][MAX_NET_PLAYERS];
 
 uint8_t Multi_reliable_send_buffer[MAX_NET_PLAYERS][MAX_GAME_DATA_SIZE];
 int Multi_reliable_send_size[MAX_NET_PLAYERS];
@@ -1748,11 +1750,11 @@ uint8_t Multi_reliable_sent_position[MAX_NET_PLAYERS];
 uint8_t Multi_reliable_urgent[MAX_NET_PLAYERS];
 
 // For keeping track of buildings that have changed
-uint8_t Multi_building_states[MAX_OBJECTS];
+VM_BSS uint8_t Multi_building_states[MAX_OBJECTS];
 uint16_t Multi_num_buildings_changed = 0;
 
 // For keeping track of powerup respawn points
-powerup_respawn Powerup_respawn[MAX_RESPAWNS];
+VM_BSS powerup_respawn Powerup_respawn[MAX_RESPAWNS];
 powerup_timer Powerup_timer[MAX_RESPAWNS];
 
 // For keeping track of damage and shields
@@ -1768,17 +1770,17 @@ int Num_powerup_timer = 0;
 // For level sequencing
 int Multi_next_level = -1;
 
-netplayer NetPlayers[MAX_NET_PLAYERS];
+netplayer NetPlayers[MAX_NET_PLAYERS] VM_BSS;
 netgame_info Netgame;
 
 int Num_network_games_known = 0;
-network_game Network_games[MAX_NETWORK_GAMES];
+VM_BSS network_game Network_games[MAX_NETWORK_GAMES];
 
 int Game_is_master_tracker_game = 0;
 
 char Tracker_id[TRACKER_ID_LEN];
 
-vmt_descent3_struct MTPilotinfo[MAX_NET_PLAYERS];
+VM_BSS vmt_descent3_struct MTPilotinfo[MAX_NET_PLAYERS];
 
 int16_t Multi_kills[MAX_NET_PLAYERS];
 int16_t Multi_deaths[MAX_NET_PLAYERS];
@@ -1887,6 +1889,7 @@ void MultiSendBadChecksum(int slot) {
 // Puts player "slot" position info into the passed in buffer
 // Returns the number of bytes used
 int MultiStuffPosition(int slot, uint8_t *data) {
+  AsPlayer as(slot);
   int size;
   int count = 0;
   uint8_t flags = 0;
@@ -2231,8 +2234,12 @@ void MultiDoFrame() {
 
   CallGameDLL(EVT_GAME_INTERVAL, &DLLInfo);
 
-  if (Netgame.local_role == LR_SERVER)
+  if (Netgame.local_role == LR_SERVER) {
     MultiDoServerFrame();
+#ifdef __DREAMCAST__
+    SplitFrame();
+#endif
+  }
   else {
     if (debug_id == -2) {
       debug_id = DebugGraph_Add(0.0f, 10000.0f, "Ping", DGF_MULTIPLAYER);
@@ -2910,6 +2917,7 @@ void MultiMakePlayerGhost(int slot) {
 
 // Makes the passed in player real (non-ghost)
 void MultiMakePlayerReal(int slot) {
+  AsPlayer as(slot);
   object *obj = &Objects[Players[slot].objnum];
   MULTI_ASSERT(obj->id == slot, nullptr); // Get Jason
 
@@ -3440,6 +3448,9 @@ void MultiSendLeaveGame() {
 // Called whenever I want to leave the game
 void MultiLeaveGame() {
   LOG_DEBUG << "I'm leaving the netgame!";
+#ifdef __DREAMCAST__
+  SplitLeave();
+#endif
 
   CallGameDLL(EVT_GAME_DISCONNECTED, &DLLInfo);
 
@@ -3513,7 +3524,7 @@ void MultiSendConnectBail() {
 
   // Tell them to stop trying to join
   for (i = 1; i < MAX_PLAYERS; i++) {
-    if (NetPlayers[i].flags & NPF_CONNECTED && NetPlayers[i].sequence < NETSEQ_OBJECTS) {
+    if (NetPlayers[i].flags & NPF_CONNECTED && NetPlayers[i].sequence < NETSEQ_OBJECTS && !IsSecondPlayer(i)) {
       nw_SendReliable(NetPlayers[i].reliable_socket, data, count, true);
       wait_to_send = true;
     }
@@ -3529,7 +3540,7 @@ void MultiSendConnectBail() {
 
   // Now disconnect them
   for (i = 1; i < MAX_PLAYERS; i++) {
-    if (NetPlayers[i].flags & NPF_CONNECTED && NetPlayers[i].sequence < NETSEQ_OBJECTS) {
+    if (NetPlayers[i].flags & NPF_CONNECTED && NetPlayers[i].sequence < NETSEQ_OBJECTS && !IsSecondPlayer(i)) {
       nw_CloseSocket(&NetPlayers[i].reliable_socket);
       NetPlayers[i].flags &= ~NPF_CONNECTED;
     }
@@ -3591,6 +3602,9 @@ void MultiSendLevelEnded(int success, int next_level) {
   int size_offset;
 
   LOG_DEBUG << "Sending level ended!";
+#ifdef __DREAMCAST__
+  SplitEndLevel();
+#endif
 
   size_offset = START_DATA(MP_LEVEL_ENDED, data, &count, 1);
   MultiAddByte(success, data, &count);
@@ -4989,6 +5003,7 @@ void MultiSendMessageFromServer(int color, char *message, int to) {
           nw_SendReliable(NetPlayers[to].reliable_socket, data, count, false);
         }
       }
+      AsPlayer as(to);
       if (to == Player_num)
         MultiDoMessageFromServer(data);
     } else {
@@ -5000,8 +5015,11 @@ void MultiSendMessageFromServer(int color, char *message, int to) {
           nw_SendReliable(NetPlayers[p].reliable_socket, data, count, false);
         }
       }
-      if (team == Players[Player_num].team)
-        MultiDoMessageFromServer(data);
+      for (int p = 0; p < MAX_PLAYERS; p++) {
+        AsPlayer as(p);
+        if (p == Player_num && team == Players[p].team)
+          MultiDoMessageFromServer(data);
+      }
     }
   }
 }
@@ -7793,6 +7811,10 @@ void MultiDoFileAck(uint8_t *data) {
   }
 }
 
+#ifdef __DREAMCAST__
+bool DC_ReadBytes(uint8_t *buffer, int size, CFILE *file); // false if it fails; see dreamcast/read_bytes.cpp
+#endif
+
 void SendDataChunk(int playernum) {
   int outcount = 0;
   static uint8_t outdata[MAX_PACKET_SIZE];
@@ -7811,9 +7833,14 @@ void SendDataChunk(int playernum) {
     dataread = DATA_CHUNK_SIZE;
   }
 
+#ifdef __DREAMCAST__
+  // A catch block here would add tables for the whole of this file
+  if (!DC_ReadBytes(readbuf, dataread, NetPlayers[playernum].file_xfer_cfile)) {
+#else
   try {
     cf_ReadBytes(readbuf, dataread, NetPlayers[playernum].file_xfer_cfile);
   } catch (cfile_error *cfe) {
+#endif
     // Woops, can't read the file, better error out!
     MultiCancelFile(playernum, NetPlayers[playernum].file_xfer_id, NetPlayers[playernum].file_xfer_who);
     Int3();
@@ -9904,7 +9931,8 @@ void MultiProcessBigData(uint8_t *buf, int len, network_address *from_addr) {
 
   while (bytes_processed < len) {
     type = buf[bytes_processed];
-    sub_len = INTEL_SHORT((*(int16_t *)(buf + bytes_processed + 1)));
+    memcpy(&sub_len, buf + bytes_processed + 1, sizeof(sub_len)); // it isn't aligned
+    sub_len = INTEL_SHORT(sub_len);
 
     if (sub_len < 3 || type == 0 || (len - bytes_processed) < 2) {
       LOG_FATAL << "Got a corrupted packet!";

@@ -75,7 +75,7 @@
 
 IDMFC *DMFCBase = nullptr;
 static IDmfcStats *dstat = nullptr;
-static object *dObjects = nullptr;
+static object_table dObjects;
 static player *dPlayers = nullptr;
 
 #define SPID_INVINFO 1 // packet for hoard inventory info

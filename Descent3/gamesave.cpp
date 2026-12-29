@@ -263,10 +263,15 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
 
+#ifdef __DREAMCAST__
+#include "memory_card.h"
+#include "sd_card.h"
+#endif
 #include "gamesave.h"
 #include "descent.h"
 #include "newui.h"
@@ -324,6 +329,64 @@ extern int Times_game_restored;
 // available for all.
 int Quicksave_game_slot = -1;
 
+#ifdef __DREAMCAST__
+// With an SD card, the player can choose between that and a memory card in the windows below
+constexpr int UID_USE_MEMORY_CARD = 0x900;
+constexpr int UID_USE_SD_CARD = 0x901;
+static bool Prefer_sd_card = true;
+static bool SaveToSdCard() { return Prefer_sd_card && DC_HaveSdCard(); }
+
+static void AddStorageButtons(newuiSheet *sheet) {
+  if (!DC_HaveSdCard())
+    return;
+  sheet->NewGroup(nullptr, GAMESAVE_SLOT_X, 36, NEWUI_ALIGN_HORIZ);
+  sheet->AddLongButton("MEMORY CARD", UID_USE_MEMORY_CARD);
+  sheet->AddLongButton("SD CARD", UID_USE_SD_CARD);
+}
+
+// Returns true if this was one of the buttons above, for the one which isn't in use yet
+static bool ChooseStorage(int res) {
+  if ((res != UID_USE_MEMORY_CARD && res != UID_USE_SD_CARD) || SaveToSdCard() == (res == UID_USE_SD_CARD))
+    return false;
+  Prefer_sd_card = res == UID_USE_SD_CARD;
+  return true;
+}
+
+// Makes the saved games on memory cards readable while this exists
+class memory_card_saves {
+public:
+  bool keep = false; // for after this, when one is about to be loaded
+  memory_card_saves() {
+    if (SaveToSdCard() || !DC_HaveSdCard())
+      return;
+    DoWaitPopup(true, "Reading the memory card...");
+    DC_FetchSavedGames();
+    DoWaitPopup(false);
+  }
+  ~memory_card_saves() {
+    if (!keep)
+      DC_DropSavedGames();
+  }
+};
+#endif
+
+static std::filesystem::path SavegameDirectory() {
+#ifdef __DREAMCAST__
+  if (!SaveToSdCard())
+    return "/ram"; // files are copied to and from memory cards. There are no subdirectories.
+#endif
+  return cf_GetWritableBaseDirectory() / "savegame";
+}
+
+static bool SaveGameStateWithNotice(const std::filesystem::path &pathname, const char *desc) {
+#ifdef __DREAMCAST__
+  const saving_notice notice(SaveToSdCard());
+#else
+  const saving_notice notice;
+#endif
+  return SaveGameState(pathname, desc);
+}
+
 void QuickSaveGame() {
   if (Game_mode & GM_MULTI) {
     DoMessageBox(TXT_ERROR, TXT_CANT_SAVE_MULTI, MSGBOX_OK);
@@ -340,10 +403,13 @@ void QuickSaveGame() {
   if (Quicksave_game_slot == -1) {
     SaveGameDialog();
   } else {
+#ifdef __DREAMCAST__
+    const memory_card_saves card;
+#endif
     // verify savegame still exists in the appropriate slot, if not just run dialog, if so then save
     std::stringstream filename;
     filename << "saveg" << std::setw(3) << std::setfill('0') << Quicksave_game_slot;
-    std::filesystem::path pathname = cf_GetWritableBaseDirectory() / "savegame" / filename.str();
+    std::filesystem::path pathname = SavegameDirectory() / filename.str();
 
     FILE *fp = fopen(PATH_TO_CSTR(pathname), "rb");
 
@@ -352,7 +418,7 @@ void QuickSaveGame() {
       fclose(fp);
       char desc[GAMESAVE_DESCLEN + 1];
       if (GetGameStateInfo(pathname, desc)) {
-        if (SaveGameState(pathname, desc)) {
+        if (SaveGameStateWithNotice(pathname, desc)) {
           AddHUDMessage(TXT_QUICKSAVE);
           return; // we're okay. game saved. put up hud message?
         }
@@ -364,7 +430,22 @@ void QuickSaveGame() {
   }
 }
 
+#ifdef __DREAMCAST__
+#define SAVE_DIALOG_RETURN return false
+static bool SaveGameDialogOnce();
 void SaveGameDialog() {
+  while (SaveGameDialogOnce())
+    ;
+}
+
+// Returns true if the player wants to see the other card
+static bool SaveGameDialogOnce() {
+  const memory_card_saves card;
+  bool other_storage = false;
+#else
+#define SAVE_DIALOG_RETURN return
+void SaveGameDialog() {
+#endif
   newuiTiledWindow wnd;
   newuiSheet *sheet;
   int i, res;
@@ -376,25 +457,28 @@ void SaveGameDialog() {
 
   if (Game_mode & GM_MULTI) {
     DoMessageBox(TXT_ERROR, TXT_CANT_SAVE_MULTI, MSGBOX_OK);
-    return;
+    SAVE_DIALOG_RETURN;
   }
 
 #ifdef _DEBUG
   if (!Current_mission.filename) {
     DoMessageBox(TXT_ERROR, "You need to be playing a mission.", MSGBOX_OK);
-    return;
+    SAVE_DIALOG_RETURN;
   }
 #endif
 
   // setup paths.
-  savegame_dir = cf_GetWritableBaseDirectory() / "savegame";
+  savegame_dir = SavegameDirectory();
 
   // create savegame directory if it didn't exist before.
   std::error_code ec;
+#ifdef __DREAMCAST__
+  if (SaveToSdCard())
+#endif
   if (!std::filesystem::create_directories(savegame_dir, ec)) {
     if (ec) {
       DoMessageBox(TXT_ERROR, TXT_ERRCREATEDIR, MSGBOX_OK);
-      return;
+      SAVE_DIALOG_RETURN;
     }
   }
 
@@ -405,6 +489,9 @@ void SaveGameDialog() {
 
   sheet->NewGroup(nullptr, GAMESAVE_HELP_X, GAMESAVE_HELP_Y);
   sheet->AddText(TXT_SAVEGAMEHELP);
+#ifdef __DREAMCAST__
+  sheet->AddText("%s", DC_SaveLocation(SaveToSdCard()));
+#endif
 
   sheet->NewGroup(nullptr, GAMESAVE_SLOT_X, GAMESAVE_SLOT_Y2);
   // generate save slots.
@@ -437,6 +524,9 @@ void SaveGameDialog() {
 
   sheet->NewGroup(nullptr, GAMESAVE_WND_W - 148, GAMESAVE_WND_H - 100);
   sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+#ifdef __DREAMCAST__
+  AddStorageButtons(sheet);
+#endif
 
   // Mouse clicks from gameplay will be read by the dialog without this flush
   ddio_MouseQueueFlush();
@@ -446,6 +536,11 @@ void SaveGameDialog() {
     res = wnd.DoUI();
     if (res == NEWUIRES_FORCEQUIT) {
       break;
+#ifdef __DREAMCAST__
+    } else if (ChooseStorage(res)) {
+      other_storage = true;
+      res = UID_CANCEL;
+#endif
     } else if (res >= SAVE_HOTSPOT_ID && res < (SAVE_HOTSPOT_ID + N_SAVE_SLOTS)) {
       newuiHotspot *hot;
       const char *hot_desc;
@@ -463,6 +558,11 @@ void SaveGameDialog() {
         desc[0] = 0;
       }
 
+#ifdef __DREAMCAST__
+      // Typing takes a keyboard, so name it after the slot and the level
+      snprintf(desc, sizeof(desc), "%d: %s", slot + 1, Level_info.name);
+      {
+#else
     reenter_save:
       if (DoEditDialog(TXT_DESCRIPTION, desc, sizeof(desc) - 1)) {
         // perform check for duplicate names
@@ -480,6 +580,7 @@ void SaveGameDialog() {
             goto reenter_save;
           }
         }
+#endif
 
         do_save =
             occupied_slot[slot] ? (DoMessageBox(TXT_WARNING, TXT_OVERWRITESAVE, MSGBOX_YESNO) ? true : false) : true;
@@ -488,7 +589,7 @@ void SaveGameDialog() {
           std::stringstream filename;
           filename << "saveg" << std::setw(3) << std::setfill('0') << slot;
           pathname = savegame_dir / filename.str();
-          if (!SaveGameState(pathname, desc)) {
+          if (!SaveGameStateWithNotice(pathname, desc)) {
             DoMessageBox("", TXT_SAVEGAMEFAILED, MSGBOX_OK);
           } else {
             AddHUDMessage(TXT_QUICKSAVE);
@@ -502,7 +603,11 @@ void SaveGameDialog() {
 
   wnd.Close();
   wnd.Destroy();
+#ifdef __DREAMCAST__
+  return other_storage;
+#endif
 }
+#undef SAVE_DIALOG_RETURN
 
 ////////////////////////////////////////////////////////////////////////////////////////
 struct tLoadGameDialogData {
@@ -541,7 +646,7 @@ void __cdecl LoadGameDialogCB(newuiTiledWindow *wnd, void *data)
     LOG_DEBUG.printf("savegame slot=%d", id - SAVE_HOTSPOT_ID);
 
     snprintf(filename, sizeof(filename), "saveg00%d", (id - SAVE_HOTSPOT_ID));
-    std::filesystem::path pathname = cf_GetWritableBaseDirectory() / "savegame" / filename;
+    std::filesystem::path pathname = SavegameDirectory() / filename;
 
     if (GetGameStateInfo(pathname, desc, &bm_handle)) {
       if (bm_handle > 0) {
@@ -559,11 +664,30 @@ void __cdecl LoadGameDialogCB(newuiTiledWindow *wnd, void *data)
     bm_item.set_chunked_bitmap(&cb_data->chunk);
     x = (wnd->W() - bm_item.width()) / 2;
     y = (wnd->H() - bm_item.height()) / 4;
+#ifdef __DREAMCAST__
+    if (DC_HaveSdCard())
+      y += 22; // below the buttons
+#endif
     bm_item.draw(x, y);
   }
 }
 
+#ifdef __DREAMCAST__
+static bool LoadGameDialogOnce(bool *other_storage);
 bool LoadGameDialog() {
+  bool result, other_storage;
+  do {
+    other_storage = false;
+    result = LoadGameDialogOnce(&other_storage);
+  } while (other_storage);
+  return result;
+}
+
+static bool LoadGameDialogOnce(bool *other_storage) {
+  memory_card_saves card;
+#else
+bool LoadGameDialog() {
+#endif
   tLoadGameDialogData lgd_data{};
   newuiTiledWindow wnd;
   newuiSheet *sheet;
@@ -580,13 +704,19 @@ bool LoadGameDialog() {
   }
 
   // setup paths.
-  std::filesystem::path savegame_dir = cf_GetWritableBaseDirectory() / "savegame";
+  std::filesystem::path savegame_dir = SavegameDirectory();
 
   // create savegame directory if it didn't exist before.
+#ifdef __DREAMCAST__
+  std::error_code ignored;
+  if (SaveToSdCard())
+    std::filesystem::create_directories(savegame_dir, ignored);
+#else
   if (!std::filesystem::is_directory(savegame_dir)) {
     DoMessageBox(TXT_ERROR, TXT_ERRNOSAVEGAMES, MSGBOX_OK);
     return false;
   }
+#endif
 
   // open window
   wnd.Create(TXT_LOADGAME, 0, 0, GAMESAVE_WND_W, GAMESAVE_WND_H);
@@ -595,8 +725,15 @@ bool LoadGameDialog() {
 
   sheet->NewGroup(nullptr, GAMESAVE_HELP_X, GAMESAVE_HELP_Y);
   sheet->AddText(TXT_LOADGAMEHELP);
+#ifdef __DREAMCAST__
+  sheet->AddText("%s", DC_SaveLocation(SaveToSdCard()));
+#endif
 
+#ifdef __DREAMCAST__
+  sheet->NewGroup(nullptr, GAMESAVE_SLOT_X, GAMESAVE_SLOT_Y + (DC_HaveSdCard() ? 4 : 0));
+#else
   sheet->NewGroup(nullptr, GAMESAVE_SLOT_X, GAMESAVE_SLOT_Y);
+#endif
 
   // generate save slots.
   lgd_data.cur_slot = SAVE_HOTSPOT_ID;
@@ -646,9 +783,19 @@ bool LoadGameDialog() {
     }
   }
 
+#ifdef __DREAMCAST__
+  if (!loadgames_avail && !DC_HaveSdCard()) { // else there may be some on the other card
+#else
   if (!loadgames_avail) {
+#endif
     wnd.Close();
+#ifdef __DREAMCAST__
+    char message[160];
+    snprintf(message, sizeof(message), "%s\n\n%s", TXT_ERRNOSAVEGAMES, DC_SaveLocation(false));
+    DoMessageBox("", message, MSGBOX_OK);
+#else
     DoMessageBox("", TXT_ERRNOSAVEGAMES, MSGBOX_OK);
+#endif
     wnd.Open();
     retval = false;
     goto loadgame_fail;
@@ -656,6 +803,9 @@ bool LoadGameDialog() {
 
   sheet->NewGroup(nullptr, GAMESAVE_WND_W - 148, GAMESAVE_WND_H - 100);
   sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+#ifdef __DREAMCAST__
+  AddStorageButtons(sheet);
+#endif
 
   wnd.SetData(&lgd_data);
   wnd.SetOnDrawCB(LoadGameDialogCB);
@@ -678,10 +828,19 @@ bool LoadGameDialog() {
         pathname = savegame_dir / filename.str();
         LGS_Path = pathname;
         SetGameState(GAMESTATE_LOADGAME);
+#ifdef __DREAMCAST__
+        card.keep = true;
+#endif
         res = UID_CANCEL;
       }
     } else if (res == UID_CANCEL) {
       retval = false;
+#ifdef __DREAMCAST__
+    } else if (ChooseStorage(res)) {
+      *other_storage = true;
+      retval = false;
+      res = UID_CANCEL;
+#endif
     }
   } while (res != UID_CANCEL);
 
@@ -700,6 +859,9 @@ loadgame_fail:
 
 bool LoadCurrentSaveGame() {
   int retval = LoadGameState(LGS_Path);
+#ifdef __DREAMCAST__
+  DC_DropSavedGames();
+#endif
   if (retval != LGS_OK) {
     Int3();
     DoMessageBox(TXT_ERROR, TXT_LOADGAMEFAILED, MSGBOX_OK);
@@ -711,10 +873,10 @@ bool LoadCurrentSaveGame() {
 
 //////////////////////////////////////////////////////////////////////////////
 
+static void WriteGameState(CFILE *fp, const char *description);
+
 bool SaveGameState(const std::filesystem::path &pathname, const char *description) {
   CFILE *fp;
-  char buf[GAMESAVE_DESCLEN + 1];
-  int16_t pending_music_region;
 
   fp = cfopen(pathname, "wb");
   if (!fp)
@@ -729,6 +891,28 @@ bool SaveGameState(const std::filesystem::path &pathname, const char *descriptio
     cf_WriteInt(countfp, Times_game_restored);
     cfclose(countfp);
   }
+
+  try {
+    WriteGameState(fp, description);
+  } catch (cfile_error *error) {
+    LOG_ERROR.printf("Can't write saved game: %s", error->msg);
+    cfclose(fp);
+    std::error_code ignored;
+    std::filesystem::remove(pathname, ignored);
+    return false;
+  }
+  cfclose(fp);
+
+#ifdef __DREAMCAST__
+  return DC_SaveFile(pathname);
+#else
+  return true;
+#endif
+}
+
+static void WriteGameState(CFILE *fp, const char *description) {
+  char buf[GAMESAVE_DESCLEN + 1];
+  int16_t pending_music_region;
 
   //	save out header
   START_VERIFY_SAVEFILE(fp);
@@ -813,9 +997,6 @@ bool SaveGameState(const std::filesystem::path &pathname, const char *descriptio
 
   // end
   END_VERIFY_SAVEFILE(fp, "Total save");
-  cfclose(fp);
-
-  return true;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -831,9 +1012,109 @@ bool SaveGameState(const std::filesystem::path &pathname, const char *descriptio
       cf_WriteString(fp, _array[i].used ? _array[i].name : "");                                                        \
   } while (0)
 
+#ifdef __DREAMCAST__
+// The names take up to a fifth of a saved game, which has to fit on a memory card
+struct saved_table {
+  int count;
+  const char *(*name)(int i);
+  int (*find)(const char *name);
+  int16_t *(*indices)(gs_tables *tables);
+};
+
+#define SAVED_TABLE(_count, _array, _used, _find, _indices)                                                            \
+  {                                                                                                                    \
+    _count, [](int i) { return _array[i]._used ? static_cast<const char *>(_array[i].name) : ""; },                    \
+        [](const char *name) -> int { return _find(name); }, [](gs_tables *tables) { return tables->_indices; }        \
+  }
+
+static const saved_table Saved_tables[] = {
+    SAVED_TABLE(MAX_OBJECT_IDS, Object_info, type != OBJ_NONE, FindObjectIDName, obji_indices),
+    SAVED_TABLE(MAX_POLY_MODELS, Poly_models, used, FindPolyModelName, model_handles),
+    SAVED_TABLE(MAX_DOORS, Doors, used, FindDoorName, door_handles),
+    SAVED_TABLE(MAX_SHIPS, Ships, used, FindShipName, ship_handles),
+    SAVED_TABLE(MAX_WEAPONS, Weapons, used, FindWeaponName, wpn_handles),
+    SAVED_TABLE(MAX_TEXTURES, GameTextures, used, FindTextureName, tex_handles),
+};
+
+constexpr int NAMES_PER_BLOCK = 32;
+constexpr int NAME_BLOCKS(int count) { return (count + NAMES_PER_BLOCK - 1) / NAMES_PER_BLOCK; }
+static uint32_t Name_block_hashes[NAME_BLOCKS(MAX_OBJECT_IDS) + NAME_BLOCKS(MAX_POLY_MODELS) + NAME_BLOCKS(MAX_DOORS) +
+                                  NAME_BLOCKS(MAX_SHIPS) + NAME_BLOCKS(MAX_WEAPONS) + NAME_BLOCKS(MAX_TEXTURES)];
+
+static uint32_t HashNames(const saved_table &table, int block) {
+  uint32_t hash = 2166136261u;
+  const int end = std::min(table.count, (block + 1) * NAMES_PER_BLOCK);
+  for (int i = block * NAMES_PER_BLOCK; i < end; i++) {
+    const char *name = table.name(i);
+    do {
+      hash = (hash ^ static_cast<uint8_t>(*name)) * 16777619u;
+    } while (*name++);
+  }
+  return hash;
+}
+
+void SGSRememberTables() {
+  uint32_t *hash = Name_block_hashes;
+  for (const saved_table &table : Saved_tables) {
+    for (int block = 0; block < NAME_BLOCKS(table.count); block++)
+      *hash++ = HashNames(table, block);
+  }
+}
+
+static uint32_t HashTables() {
+  uint32_t hash = 2166136261u;
+  for (uint32_t part : Name_block_hashes)
+    hash = (hash ^ part) * 16777619u;
+  return hash;
+}
+
+void SGSTables(CFILE *fp) {
+  cf_WriteInt(fp, HashTables());
+  const uint32_t *hash = Name_block_hashes;
+  for (const saved_table &table : Saved_tables) {
+    for (int block = 0; block < NAME_BLOCKS(table.count); block++) {
+      const bool same = HashNames(table, block) == *hash++;
+      cf_WriteByte(fp, same ? 0 : 1);
+      if (same)
+        continue;
+      const int end = std::min(table.count, (block + 1) * NAMES_PER_BLOCK);
+      for (int i = block * NAMES_PER_BLOCK; i < end; i++)
+        cf_WriteString(fp, table.name(i));
+    }
+  }
+}
+
+bool LGSTables(CFILE *fp, gs_tables *tables) {
+  if (static_cast<uint32_t>(cf_ReadInt(fp)) != HashTables())
+    return false;
+  for (const saved_table &table : Saved_tables) {
+    int16_t *indices = table.indices(tables);
+    for (int block = 0; block < NAME_BLOCKS(table.count); block++) {
+      const bool same = cf_ReadByte(fp) == 0;
+      const int end = std::min(table.count, (block + 1) * NAMES_PER_BLOCK);
+      for (int i = block * NAMES_PER_BLOCK; i < end; i++) {
+        if (same) {
+          indices[i] = i;
+          continue;
+        }
+        char name[64];
+        cf_ReadString(name, sizeof(name), fp);
+        const int index = name[0] ? table.find(name) : -1;
+        indices[i] = index == -1 ? 0 : index;
+      }
+    }
+  }
+  return true;
+}
+#endif
+
 //	writes out translation tables.
 void SGSXlateTables(CFILE *fp) {
   START_VERIFY_SAVEFILE(fp);
+#ifdef __DREAMCAST__
+  int16_t i;
+  SGSTables(fp);
+#else
   //	create object info translation table
   int16_t i, highest_index = -1;
 
@@ -860,6 +1141,7 @@ void SGSXlateTables(CFILE *fp) {
 
   // save out textures list
   SAVE_DATA_TABLE(MAX_TEXTURES, GameTextures);
+#endif
 
   //	write out bitmap handle list.   look at all Objects that are fireballs and
   //	 save their handles-names.
@@ -1138,8 +1420,22 @@ void SGSObjects(CFILE *fp) {
     gs_WriteByte(fp, op->attach_type);
     gs_WriteShort(fp, op->attach_index);
     gs_WriteFloat(fp, op->attach_dist);
+#ifdef __DREAMCAST__
+    {
+      // Most can be worked out when loading. Those are saved as zero, which compresses well.
+      const vector min_xyz = op->min_xyz, max_xyz = op->max_xyz;
+      ObjSetAABB(op);
+      const bool same = op->min_xyz == min_xyz && op->max_xyz == max_xyz;
+      op->min_xyz = min_xyz;
+      op->max_xyz = max_xyz;
+      const vector zero{};
+      gs_WriteVector(fp, (same ? zero : min_xyz));
+      gs_WriteVector(fp, (same ? zero : max_xyz));
+    }
+#else
     gs_WriteVector(fp, op->min_xyz);
     gs_WriteVector(fp, op->max_xyz);
+#endif
     gs_WriteFloat(fp, op->impact_size);
     gs_WriteFloat(fp, op->impact_time);
     gs_WriteFloat(fp, op->impact_player_damage);
@@ -1222,6 +1518,9 @@ void SGSObjAI(CFILE *fp, const ai_frame *ai) {
 
   gs_WriteShort(fp, sizeof(ai_frame));
   cf_WriteBytes((uint8_t *)ai, sizeof(ai_frame), fp);
+#ifdef __DREAMCAST__
+  cf_WriteBytes(reinterpret_cast<const uint8_t *>(ai->goals), MAX_GOALS * sizeof(goal), fp);
+#endif
 }
 
 //	saves script
@@ -1316,11 +1615,24 @@ void SGSMatcens(CFILE *fp) {
 void SGSSnapshot(CFILE *fp) {
   extern void ResetFacings(); // render.cpp
 
+#ifdef __DREAMCAST__
+  const int SGSSNAP_WIDTH = 96, SGSSNAP_HEIGHT = 72; // it hardly compresses, and memory cards are small
+#else
   const int SGSSNAP_WIDTH = 160, SGSSNAP_HEIGHT = 120;
+#endif
   int oldfilepos, bm_handle;
 
   oldfilepos = cftell(fp);
 
+#ifdef __DREAMCAST__
+  // On a memory card the picture would take 20 of the 200 blocks
+  if (!SaveToSdCard()) {
+    cf_WriteByte(fp, 0);
+    return;
+  }
+  // What is on the screen lags behind by two frames, and until then has a window in front of the game
+  for (int frame = 0; frame < 3; frame++) {
+#endif
   // Set up for rendering
   StartFrame(0, 0, Max_window_w, Max_window_h);
   g3_StartFrame(&Viewer_object->pos, &Viewer_object->orient, HUD_RENDER_ZOOM);
@@ -1336,14 +1648,21 @@ void SGSSnapshot(CFILE *fp) {
   g3_EndFrame();
   EndFrame();
   rend_Flip();
+#ifdef __DREAMCAST__
+  }
+  bm_handle = bm_AllocBitmap(SGSSNAP_WIDTH, SGSSNAP_HEIGHT, 0); // the renderer shrinks the picture
+#else
   bm_handle = bm_AllocBitmap(Max_window_w, Max_window_h, 0);
+#endif
 
   cf_WriteByte(fp, (bm_handle > 0) ? 1 : 0);
 
   if (bm_handle > 0) {
     // Tell our renderer lib to take a screen shot
     rend_Screenshot(bm_handle);
+#ifndef __DREAMCAST__
     bm_ChangeSize(bm_handle, SGSSNAP_WIDTH, SGSSNAP_HEIGHT);
+#endif
 
     try {
       if (bm_SaveBitmap(fp, bm_handle) < 0) {
@@ -1357,6 +1676,10 @@ void SGSSnapshot(CFILE *fp) {
 
     bm_FreeBitmap(bm_handle);
   }
+
+#ifdef __DREAMCAST__
+  saving_notice::DrawAgain();
+#endif
 }
 
 //@@		switch (op->control_type)

@@ -175,7 +175,7 @@
 IDMFC *DMFCBase = nullptr;
 static IDmfcStats *dstat = nullptr;
 static room *dRooms;
-static object *dObjects;
+static object_table dObjects;
 static player *dPlayers;
 static vis_effect *dVisEffects;
 //////////////////////////////////

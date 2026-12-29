@@ -102,6 +102,7 @@ int menutga_alloc_file(const char *name, char *hsmap[1], int *w, int *h);
 // Given a filename and a HotSpotMap structure, it saves it to disk (.HSM)
 void menutga_SaveHotSpotMap(const std::filesystem::path &filename, hotspotmap_t *hsmap, windowmap_t *wndmap);
 // Given a filename and a HotSpotMap structure, it loads the hotspot map (.HSM)
+// If back_bmp is -1, the opaque pixels of the corner bitmaps are left black
 void menutga_LoadHotSpotMap(int back_bmp, const char *filename, hotspotmap_t *hsmap, windowmap_t *wndmap);
 // This function (given a filename) loads a TGA file, extracts a hotspot map, and saves the hotspot map
 bool menutga_ConvertTGAtoHSM(const char *filename);

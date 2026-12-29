@@ -50,7 +50,7 @@
 
 extern IDMFC *DMFCBase;
 extern room *dRooms;
-extern object *dObjects;
+extern object_table dObjects;
 
 void SendTakeOverPacket(int newteam, int oldteam, int room, int victor) {
   int count = 0;

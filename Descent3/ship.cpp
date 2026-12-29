@@ -101,6 +101,7 @@
  */
 
 #include "ship.h"
+#include "mem.h"
 #include "pstypes.h"
 #include "pserror.h"
 #include "object.h"
@@ -115,7 +116,7 @@
 
 #define DEFAULT_SHIP_SIZE 4.0
 
-ship Ships[MAX_SHIPS];
+ship Ships[MAX_SHIPS] VM_BSS;
 int Num_ships = 0;
 
 // There are no static ships

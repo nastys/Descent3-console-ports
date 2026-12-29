@@ -146,7 +146,19 @@
 #include "pserror.h"
 #include "soundload.h"
 
-tceffect TCEffects[MAX_TCEFFECTS];
+tceffect TCEffects[MAX_TCEFFECTS] VM_BSS;
+
+#ifdef __DREAMCAST__
+// Finds another effect which shows the same picture as it is, and so uses or can use the same pieces
+static const tceffect *FindSharedChunks(const tceffect *tce) {
+  for (const tceffect &other : TCEffects) {
+    if (&other != tce && other.type == EFX_BMP_STATIC && other.bmpinfo.bm_handle == tce->bmpinfo.bm_handle &&
+        other.bmpinfo.chunk_bmp.pw != 0 && other.bmpinfo.chunk_bmp.bm_array)
+      return &other;
+  }
+  return nullptr;
+}
+#endif
 int Screen_roots[MAX_TELCOM_SCREENS];
 static bool Screen_has_effect_with_focus[MAX_TELCOM_SCREENS];
 
@@ -311,6 +323,10 @@ void EfxFreeEffect(tceffect *tce) {
   case EFX_BMP_SCANLINE:
   case EFX_BMP_INVERT:
   case EFX_BMP_STRETCH:
+#ifdef __DREAMCAST__
+    if (tce->type == EFX_BMP_STATIC && tce->bmpinfo.bm_handle > BAD_BITMAP_HANDLE && FindSharedChunks(tce))
+      tce->bmpinfo.chunk_bmp = {}; // still in use
+#endif
     if (tce->bmpinfo.bm_handle > BAD_BITMAP_HANDLE)
       bm_FreeBitmap(tce->bmpinfo.bm_handle);
     tce->bmpinfo.bm_handle = -1;
@@ -1111,9 +1127,28 @@ bool CreateBmpStatic(tceffect *tce, const char *filename) {
   if (tce->bmpinfo.bm_handle == -1) {
     tce->bmpinfo.bm_handle = BAD_BITMAP_HANDLE;
     LOG_WARNING.printf("Unable to load bmp '%s'", filename);
-  } else
+  } else {
+#ifdef __DREAMCAST__
+    // Most pages of a briefing have the same background
+    if (const tceffect *other = FindSharedChunks(tce)) {
+      tce->bmpinfo.chunk_bmp = other->bmpinfo.chunk_bmp;
+      return true;
+    }
+#endif
     bm_CreateChunkedBitmap(tce->bmpinfo.bm_handle, &tce->bmpinfo.chunk_bmp);
+  }
   return true;
+}
+
+static void AllocTempBitmap(tceffect *tce) {
+  const int w = bm_w(tce->bmpinfo.bm_handle, 0), h = bm_h(tce->bmpinfo.bm_handle, 0);
+#ifdef __DREAMCAST__
+  tce->bmpinfo.temp_bmhandle = bm_AllocLateBitmap(w, h); // takes no memory until it's first drawn
+#else
+  tce->bmpinfo.temp_bmhandle = bm_AllocBitmap(w, h, 0);
+#endif
+  if (tce->bmpinfo.temp_bmhandle == -1)
+    tce->bmpinfo.temp_bmhandle = BAD_BITMAP_HANDLE;
 }
 
 bool CreateBmpBlur(tceffect *tce, const char *filename) {
@@ -1125,9 +1160,7 @@ bool CreateBmpBlur(tceffect *tce, const char *filename) {
     tce->bmpinfo.bm_handle = BAD_BITMAP_HANDLE;
     LOG_WARNING.printf("Unable to load bmp '%s'", filename);
   } else {
-    tce->bmpinfo.temp_bmhandle = bm_AllocBitmap(bm_w(tce->bmpinfo.bm_handle, 0), bm_h(tce->bmpinfo.bm_handle, 0), 0);
-    if (tce->bmpinfo.temp_bmhandle == -1)
-      tce->bmpinfo.temp_bmhandle = BAD_BITMAP_HANDLE;
+    AllocTempBitmap(tce);
 
     if (tce->flags == TC_BMPF_OUT)
       tce->bmpinfo.stage = BLUR_STAGES;
@@ -1150,9 +1183,7 @@ bool CreateBmpScanline(tceffect *tce, const char *filename) {
     tce->bmpinfo.bm_handle = BAD_BITMAP_HANDLE;
     LOG_WARNING.printf("Unable to load bmp '%s'", filename);
   } else {
-    tce->bmpinfo.temp_bmhandle = bm_AllocBitmap(bm_w(tce->bmpinfo.bm_handle, 0), bm_h(tce->bmpinfo.bm_handle, 0), 0);
-    if (tce->bmpinfo.temp_bmhandle == -1)
-      tce->bmpinfo.temp_bmhandle = BAD_BITMAP_HANDLE;
+    AllocTempBitmap(tce);
 
     // create the chunk bitmap for use
     bm_CreateChunkedBitmap(tce->bmpinfo.bm_handle, &tce->bmpinfo.chunk_bmp);
@@ -1170,9 +1201,7 @@ bool CreateBmpInvert(tceffect *tce, const char *filename) {
     tce->bmpinfo.bm_handle = BAD_BITMAP_HANDLE;
     LOG_WARNING.printf("Unable to load bmp '%s'", filename);
   } else {
-    tce->bmpinfo.temp_bmhandle = bm_AllocBitmap(bm_w(tce->bmpinfo.bm_handle, 0), bm_h(tce->bmpinfo.bm_handle, 0), 0);
-    if (tce->bmpinfo.temp_bmhandle == -1)
-      tce->bmpinfo.temp_bmhandle = BAD_BITMAP_HANDLE;
+    AllocTempBitmap(tce);
 
     // create the chunk bitmap for use
     bm_CreateChunkedBitmap(tce->bmpinfo.bm_handle, &tce->bmpinfo.chunk_bmp);
@@ -1240,6 +1269,11 @@ bool CreateBmpStretch(tceffect *tce, const char *filename) {
               destdata[(iy * 64) + ix] = NEW_TRANSPARENT_COLOR;
             }
           }
+#ifdef __DREAMCAST__
+        bm_KeepInVideoMemory(tce->bmpinfo.bitmaps[index]);
+        if (bm_MoveToVideoMemory)
+          bm_MoveToVideoMemory(tce->bmpinfo.bitmaps[index]);
+#endif
         index++;
       }
   }

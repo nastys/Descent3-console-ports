@@ -10,6 +10,10 @@ set(CPPS
     lnxdebug.cpp
     lnxmono.cpp
   >
+  $<$<PLATFORM_ID:dreamcast>:
+    ../dreamcast/error_screen.cpp
+    lnxmono.cpp
+  >
   $<$<PLATFORM_ID:Windows>:
     windebug.cpp
     winmono.cpp

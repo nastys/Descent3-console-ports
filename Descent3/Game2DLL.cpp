@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include "split_screen.h"
 #include "pstypes.h"
 #include "pserror.h"
 #include "game.h"
@@ -39,6 +40,7 @@
 #include "localization.h"
 #include "weapon.h"
 #include "gametexture.h"
+#include "module_tables.h"
 #include "Mission.h"
 #include "damage.h"
 #include "ui.h"
@@ -123,7 +125,11 @@ static void DUMMYrend_DrawScaledBitmap(int x1, int y1, int x2, int y2, int bm, f
 }
 
 void GetGameAPI(game_api *api) {
-  api->objs = (int *)Objects;
+  // Where these are paged_arrays, that is what modules get. See module_tables.h
+#ifdef __DREAMCAST__
+  static_assert(std::is_same_v<decltype(Objects), object_array> && std::is_same_v<decltype(Poly_models), poly_model_array>);
+#endif
+  api->objs = (int *)&Objects;
   api->rooms = (int *)Rooms;
   api->terrain = (int *)Terrain_seg;
   api->players = (int *)Players;
@@ -132,7 +138,7 @@ void GetGameAPI(game_api *api) {
   api->ships = (int *)&Ships;
   api->weapons = (int *)&Weapons;
   api->Current_mission = (int *)&Current_mission;
-  api->GameTextures = (int *)GameTextures;
+  api->GameTextures = (int *)&GameTextures;
   api->GameVClips = (int *)GameVClips;
 
   // Fill in function pointers here.  The order here must match the order on the
@@ -541,7 +547,7 @@ void GetGameAPI(game_api *api) {
   api->vp[25] = (int *)&Level_info;
   api->vp[26] = (int *)GameArgs;
   api->vp[27] = (int *)Camera_view_mode;
-  api->vp[28] = (int *)Object_info;
+  api->vp[28] = (int *)&Object_info;
 
   api->osiris_functions = &Multi_d3m_osiris_funcs;
   Osiris_CreateModuleInitStruct(&Multi_d3m_osiris_funcs);
@@ -725,6 +731,10 @@ void DLLFatalError(const char *reason) {
 void CallGameDLL(int eventnum, dllinfo *data) {
   if (GameDLLHandle.handle && DLLGameCall) {
     data->iRet = 0;
+    // Most events are about everybody
+    const bool about_one = eventnum == EVT_CLIENT_HUD_INTERVAL || eventnum == EVT_GAMEDOCONTROLS ||
+                           eventnum == EVT_CLIENT_GETCOLOREDNAME;
+    AsPlayer as(about_one ? Player_num : NO_PLAYER);
     DLLGameCall(eventnum, data);
   }
 }

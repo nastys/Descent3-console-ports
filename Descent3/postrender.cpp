@@ -74,6 +74,7 @@
 
 #ifdef NEWEDITOR // include first to get rid of ugly warning message about macro redfinitions
 #include "..\neweditor\globals.h"
+#include "mem.h"
 #endif
 
 #include "object.h"
@@ -82,12 +83,16 @@
 #include "renderobject.h"
 #include "room.h"
 #include "postrender.h"
+#include "mem.h"
 #include "pserror.h"
 #include "config.h"
 #include "terrain.h"
 #include "renderer.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
-postrender_struct Postrender_list[MAX_POSTRENDERS];
+postrender_struct Postrender_list[MAX_POSTRENDERS] VM_BSS;
 int Num_postrenders = 0;
 
 static vector Viewer_eye;
@@ -229,6 +234,15 @@ void DrawPostrenderFace(int roomnum, int facenum, bool change_z) {
     rend_SetZBufferWriteMask(1);
 }
 
+#ifdef __DREAMCAST__
+static bool IsIndoors(const postrender_struct &item) {
+  const int roomnum = item.type == PRT_VISEFFECT ? VisEffects[item.visnum].roomnum
+                      : item.type == PRT_OBJECT  ? Objects[item.objnum].roomnum
+                                                 : item.roomnum;
+  return !ROOMNUM_OUTSIDE(roomnum) && !(Rooms[roomnum].flags & RF_EXTERNAL);
+}
+#endif
+
 // Renders all the objects/viseffects/walls we have in our postrender list
 void PostRender(int roomnum) {
   g3_GetViewPosition(&Viewer_eye);
@@ -244,6 +258,9 @@ void PostRender(int roomnum) {
 
   for (i = Num_postrenders - 1; i >= 0; i--) {
 
+#ifdef __DREAMCAST__
+    DC_DrawWithDistanceFade(IsIndoors(Postrender_list[i]));
+#endif
     if (Postrender_list[i].type == PRT_VISEFFECT) {
       index = Postrender_list[i].visnum;
       DrawVisEffect(&VisEffects[index]);
@@ -260,5 +277,11 @@ void PostRender(int roomnum) {
   }
   Num_postrenders = 0;
   rend_SetFogState(0);
+#ifdef __DREAMCAST__
+  DC_DrawWithDistanceFade(!ROOMNUM_OUTSIDE(roomnum));
+#endif
   RenderLightGlows();
+#ifdef __DREAMCAST__
+  DC_DrawWithDistanceFade(false);
+#endif
 }

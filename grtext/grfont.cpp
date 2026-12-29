@@ -244,6 +244,10 @@ static void grfont_XlateColorGrayChar(int bmp_handle, int x, int y, int index, t
 static void grfont_ClearBitmap(int bmp_handle);
 
 //	clears out font buffer.
+#ifdef __DREAMCAST__
+static void ClearKernCache();
+#endif
+
 void grfont_Reset() {
   int i;
 
@@ -274,6 +278,9 @@ void grfont_Close() {
 
 //	returns a handle to a loaded font.
 int grfont_Load(const char *fname) {
+#ifdef __DREAMCAST__
+  ClearKernCache();
+#endif
   FONTFILE ff;
   tFontFileInfo fnt;
   char fontname[32];
@@ -399,12 +406,22 @@ int grfont_Load(const char *fname) {
 
   //	draw font to bitmaps, load into surfaces too.
   grfont_TranslateToBitmaps(handle);
+#ifdef __DREAMCAST__
+  // Only the bitmaps are used from now on
+  mem_free(Fonts[handle].font.raw_data);
+  mem_free(Fonts[handle].font.char_data);
+  Fonts[handle].font.raw_data = nullptr;
+  Fonts[handle].font.char_data = nullptr;
+#endif
 
   return handle;
 }
 
 //	frees a loaded font
 void grfont_Free(int handle) {
+#ifdef __DREAMCAST__
+  ClearKernCache();
+#endif
   tFontInfo *ft;
   int i;
 
@@ -692,6 +709,9 @@ bool grfont_SetTemplate(const char *pathname, const tFontTemplate *ft) {
 // MTS: Unused?
 // sets a font's template without saving...
 bool grfont_SetKerning(int font, uint8_t *kern_data) {
+#ifdef __DREAMCAST__
+  ClearKernCache();
+#endif
   tFontInfo *oldft = &Fonts[font];
   int n_pairs = 0;
 
@@ -909,6 +929,13 @@ void grfont_TranslateToBitmaps(int handle) {
     //	check to adjust uv's if we are outside surface.
     u += w;
   }
+#ifdef __DREAMCAST__
+  for (i = 0; i < surf_index; i++) {
+    bm_KeepInVideoMemory(fnt->bmps[i]);
+    if (bm_MoveToVideoMemory)
+      bm_MoveToVideoMemory(fnt->bmps[i]);
+  }
+#endif
 }
 
 //	Font translation routines
@@ -1100,11 +1127,32 @@ uint16_t *grfont_GetRawCharacterData(int font, int ch, int *w, int *h, bool *mon
 
   *h = fnt->font.height;
 
-  return (uint16_t *)fnt->font.char_data[ch];
+  return fnt->font.char_data ? (uint16_t *)fnt->font.char_data[ch] : nullptr;
 }
 
 //	returns a character's width
+#ifdef __DREAMCAST__
+// Fonts have hundreds of pairs, and searching all of them for each character took up to a tenth of the time of a frame
+struct tKernCache {
+  uint32_t key; // font, ch1, ch2, and a bit which is always set
+  int8_t spacing;
+};
+static tKernCache Kern_cache[256];
+static void ClearKernCache() { memset(Kern_cache, 0, sizeof(Kern_cache)); }
+
+static int FindKernedSpacing(int font, int ch1, int ch2);
 int grfont_GetKernedSpacing(int font, int ch1, int ch2) {
+  const uint32_t key = 0x80000000 | font << 16 | (ch1 & 255) << 8 | (ch2 & 255);
+  tKernCache &entry = Kern_cache[(ch1 * 31 + ch2 + font * 57) & 255];
+  if (entry.key != key)
+    entry = {key, static_cast<int8_t>(FindKernedSpacing(font, ch1, ch2))};
+  return entry.spacing;
+}
+
+static int FindKernedSpacing(int font, int ch1, int ch2) {
+#else
+int grfont_GetKernedSpacing(int font, int ch1, int ch2) {
+#endif
   tFontFileInfo *ft;
 
   ASSERT(font > -1 && font < MAX_FONTS);

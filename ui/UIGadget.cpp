@@ -205,7 +205,14 @@ void UIGadget::Process(bool do_keys, bool do_mouse, bool do_user) {
     OnMouseBtnUp(UILMSEBTN);
   } else if (do_keys) {
     // keyboard processing.
+#ifdef __DREAMCAST__
+    // Holding the button that chooses something must not choose it again and again
+    if (UI_input.key == KEY_ENTER && UI_input.key_status == UIKEY_PRESSED && !UI_input.key_first_press)
+      do_keys = false;
+    switch (do_keys ? UI_input.key : 0) {
+#else
     switch (UI_input.key) {
+#endif
     case KEY_ENTER:
       if ((UI_input.key_status == UIKEY_PRESSED) || (UI_input.key_status == UIKEY_CLICKED)) {
         OnSelect();
@@ -214,7 +221,7 @@ void UIGadget::Process(bool do_keys, bool do_mouse, bool do_user) {
     }
 
     if (UI_input.key_status == UIKEY_PRESSED) {
-      if (TrapKey(UI_input.key))
+      if (do_keys && TrapKey(UI_input.key))
         OnKeyDown(UI_input.key);
     } else if (UI_input.key_status == UIKEY_RELEASED) {
       UntrapKey(UI_input.key);

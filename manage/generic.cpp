@@ -1789,8 +1789,7 @@ int mng_FindSpecificGenericPage(char *name, mngs_generic_page *genericpage, int 
 
 try_again:;
 
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_GENERIC, name, offset);
 
   // Read in the entire page file until we find the page we want
   while (!done) {
@@ -1909,19 +1908,26 @@ int mng_AssignGenericPageToObjInfo(mngs_generic_page *genericpage, int n, CFILE 
   int img_handle;
   int i, j;
 
+  const uint8_t num_static_wb = objinfopointer->num_static_wb;
+
   // copy our values
   //	memcpy (objinfopointer,&genericpage->objinfo_struct,sizeof(*objinfopointer));
   // Description pointer is simply moved
   memcpy(objinfopointer, &genericpage->objinfo_struct,
-         sizeof(*objinfopointer) - sizeof(anim_elem *) - sizeof(otype_wb_info *) - sizeof(t_ai_info *));
+         sizeof(*objinfopointer) - sizeof(anim_class *) - sizeof(otype_wb_info *) - sizeof(t_ai_info *));
+  objinfopointer->num_static_wb = num_static_wb;
   genericpage->objinfo_struct.description = nullptr;
 
   strcpy(objinfopointer->name, genericpage->objinfo_struct.name);
+#ifndef __DREAMCAST__ // done below
   if (objinfopointer->anim)
     memcpy(objinfopointer->anim, &genericpage->anim, sizeof(genericpage->anim));
+#endif
 
-  if (objinfopointer->static_wb)
+  if (objinfopointer->static_wb) {
+    ResizeStaticWeapons(objinfopointer, MAX_WBS_PER_OBJ);
     memcpy(objinfopointer->static_wb, &genericpage->static_wb, sizeof(genericpage->static_wb));
+  }
 
   if (objinfopointer->ai_info)
     memcpy(objinfopointer->ai_info, &genericpage->ai_info, sizeof(genericpage->ai_info));
@@ -2074,6 +2080,11 @@ int mng_AssignGenericPageToObjInfo(mngs_generic_page *genericpage, int n, CFILE 
   // Try and load the various wb sounds
   if (objinfopointer->anim) {
     for (i = 0; i < NUM_MOVEMENT_CLASSES; i++) {
+#ifdef __DREAMCAST__
+      anim_entry *anim = genericpage->anim[i].elem;
+#else
+      anim_entry *anim = objinfopointer->anim[i].elem;
+#endif
       for (j = 0; j < NUM_ANIMS_PER_CLASS; j++) {
         if (stricmp(genericpage->anim_sound_name[i][j], "INVALID NAME") && genericpage->anim_sound_name[i][j][0] != 0) {
           int anim_sound_handle = mng_GetGuaranteedSoundPage(genericpage->anim_sound_name[i][j]);
@@ -2081,16 +2092,23 @@ int mng_AssignGenericPageToObjInfo(mngs_generic_page *genericpage, int n, CFILE 
           if (anim_sound_handle < 0) {
             LOG_ERROR.printf("Couldn't load anim sound file '%s' in AssignPowPage %s...",
                              genericpage->anim_sound_name[i][j], genericpage->objinfo_struct.name);
-            objinfopointer->anim[i].elem[j].anim_sound_index = SOUND_NONE_INDEX;
+            anim[j].anim_sound_index = SOUND_NONE_INDEX;
           } else
-            objinfopointer->anim[i].elem[j].anim_sound_index = anim_sound_handle;
+            anim[j].anim_sound_index = anim_sound_handle;
         } else
-          objinfopointer->anim[i].elem[j].anim_sound_index = SOUND_NONE_INDEX;
+          anim[j].anim_sound_index = SOUND_NONE_INDEX;
       }
+#ifdef __DREAMCAST__
+      SetAnim(objinfopointer, i, anim);
+#endif
     }
   }
 
   //	objinfopointer->size=(ComputeDefaultSize(objinfopointer->render_handle, &objinfopointer->size_offset, 0, 0));
+
+#ifdef __DREAMCAST__
+  TrimStaticWeapons(objinfopointer);
+#endif
 
   return 1;
 }
@@ -2104,11 +2122,15 @@ void mng_AssignObjInfoToGenericPage(int n, mngs_generic_page *genericpage) {
   memcpy(&genericpage->objinfo_struct, objinfopointer, sizeof(*objinfopointer));
   strcpy(genericpage->objinfo_struct.name, objinfopointer->name);
 
-  if (objinfopointer->anim)
-    memcpy(&genericpage->anim, objinfopointer->anim, sizeof(genericpage->anim));
+  if (objinfopointer->anim) {
+    for (i = 0; i < NUM_MOVEMENT_CLASSES; i++)
+      memcpy(genericpage->anim[i].elem, objinfopointer->anim[i].elem, sizeof(genericpage->anim[i].elem));
+  }
 
-  if (objinfopointer->static_wb)
+  if (objinfopointer->static_wb) {
+    ResizeStaticWeapons(objinfopointer, MAX_WBS_PER_OBJ);
     memcpy(&genericpage->static_wb, objinfopointer->static_wb, sizeof(genericpage->static_wb));
+  }
 
   if (objinfopointer->ai_info)
     memcpy(&genericpage->ai_info, objinfopointer->ai_info, sizeof(genericpage->ai_info));

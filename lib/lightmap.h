@@ -21,7 +21,11 @@
 
 #include "pstypes.h"
 
+#ifdef __DREAMCAST__
+#define MAX_LIGHTMAPS (16384)
+#else
 #define MAX_LIGHTMAPS (65534)
+#endif
 #define BAD_LM_INDEX 65535
 
 // lightmap flags
@@ -39,9 +43,24 @@ struct bms_lightmap {
   int16_t cache_slot;         // for the renderers use
   uint8_t square_res;         // for renderers use
   uint8_t cx1, cy1, cx2, cy2; // Change x and y coords
+#ifdef __DREAMCAST__
+  uint32_t source;   // position in the level's file, or 0
+  uint32_t checksum; // for the renderer's use
+#endif
 };
 
+#ifdef __DREAMCAST__
+#include "paged_array.h"
+extern paged_array<bms_lightmap, MAX_LIGHTMAPS> GameLightmaps;
+
+// Set by the renderer, which keeps most lightmaps in video memory only. lm_data() calls it, to get one back if needed
+// and to note that it's being used.
+extern void (*lm_BeforeAccess)(int handle);
+// Reads a lightmap which has a source again. Set by the level loader.
+extern bool (*lm_ReadSource)(int handle, uint16_t *data);
+#else
 extern bms_lightmap GameLightmaps[MAX_LIGHTMAPS];
+#endif
 
 // Sets all the lightmaps to unused
 void lm_InitLightmaps();
@@ -63,5 +82,18 @@ int lm_h(int handle);
 
 // returns a lightmaps data else NULL if something is wrong
 uint16_t *lm_data(int handle);
+
+// Returns one texel of a lightmap
+#ifdef __DREAMCAST__
+extern uint16_t (*lm_ReadTexel)(int handle, int x, int y); // set by the renderer: gets it from video memory
+inline uint16_t lm_texel(int handle, int x, int y) {
+  const bms_lightmap &lm = GameLightmaps[handle];
+  return lm.data ? lm.data[y * lm.width + x] : lm_ReadTexel(handle, x, y);
+}
+#else
+inline uint16_t lm_texel(int handle, int x, int y) {
+  return GameLightmaps[handle].data[y * GameLightmaps[handle].width + x];
+}
+#endif
 
 #endif

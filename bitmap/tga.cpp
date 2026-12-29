@@ -132,8 +132,13 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#ifdef __DREAMCAST__
+#include <functional>
+#include <vector>
+#endif
 
 #include "bitmap.h"
 #include "byteswap.h"
@@ -220,11 +225,23 @@ uint16_t bm_tga_translate_pixel(int pixel, int format) {
   return newpix;
 }
 
+// The most that the pixels of a compressed bitmap can take up. What follows may be something else, as in a saved game.
+static int bm_tga_max_compressed_size(int n, int num_mips) {
+  int pixels = 0;
+  for (int m = 0; m < num_mips; m++)
+    pixels += bm_w(n, m) * bm_h(n, m);
+  return pixels * 3; // a command and a pixel for each
+}
+
 int bm_tga_read_outrage_compressed16(CFILE *infile, int n, int num_mips, int type) {
   uint16_t *dest_data;
   uint16_t pixel;
   int width, height;
   int m;
+  // Local copies, as the compiler can't keep the global ones in registers
+  const auto *data = reinterpret_cast<const uint8_t *>(Tga_file_data);
+  int pos = Fake_pos;
+  const int size = Fake_file_size;
 
   for (m = 0; m < num_mips; m++) {
 
@@ -239,17 +256,17 @@ int bm_tga_read_outrage_compressed16(CFILE *infile, int n, int num_mips, int typ
     while (count != total) {
       ASSERT(count < total);
 
-      uint8_t command = tga_read_byte();
-
-      if (Bad_tga)
+      // Each command is followed by a pixel
+      if (pos + 3 > size) {
+        Bad_tga = 1;
         return 0;
+      }
+      const uint8_t command = data[pos];
 
       if (command == 0) // next pixel is raw
       {
-        pixel = tga_read_short();
-
-        if (Bad_tga)
-          return 0;
+        pixel = data[pos + 1] | data[pos + 2] << 8;
+        pos += 3;
 
         if (type != OUTRAGE_1555_COMPRESSED_MIPPED && type != OUTRAGE_4444_COMPRESSED_MIPPED) {
           if (pixel == 0x07e0)
@@ -263,16 +280,11 @@ int bm_tga_read_outrage_compressed16(CFILE *infile, int n, int num_mips, int typ
           }
         }
 
-        int i = count / width;
-        int t = count % width;
-        dest_data[i * width + t] = pixel;
-        count++;
+        dest_data[count++] = pixel;
       } else if (command >= 2 && command <= 250) // next pixel is run of pixels
       {
-        pixel = tga_read_short();
-
-        if (Bad_tga)
-          return 0;
+        pixel = data[pos + 1] | data[pos + 2] << 8;
+        pos += 3;
 
         if (type != OUTRAGE_1555_COMPRESSED_MIPPED && type != OUTRAGE_4444_COMPRESSED_MIPPED) {
           if (pixel == 0x07e0)
@@ -286,16 +298,22 @@ int bm_tga_read_outrage_compressed16(CFILE *infile, int n, int num_mips, int typ
           }
         }
 
-        for (int k = 0; k < command; k++) {
-          int i = count / width;
-          int t = count % width;
-          dest_data[i * width + t] = pixel;
-          count++;
+        if (command > total - count) {
+          Bad_tga = 1;
+          return 0;
         }
-      } else
+        for (int k = 0; k < command; k++) {
+          dest_data[count++] = pixel;
+        }
+      } else {
         Int3(); // bad compression run
+        Bad_tga = 1;
+        return 0;
+      }
     }
   }
+
+  Fake_pos = pos;
 
   // DAJ added to fill out the mip maps down to the 1x1 size (memory is already there)
   // does not average since we are only a pixel or two in size
@@ -390,6 +408,12 @@ int bm_tga_alloc_file(CFILE *infile, char *name, int format) {
 
   n = bm_AllocBitmap(width, height, mipped * ((width * height * 2) / 3));
 
+  if (n < 0) {
+    LOG_ERROR << "bm_tga: Failed to allocate memory.";
+    Int3();
+    return -1;
+  }
+
   if (format == BITMAP_FORMAT_4444 || image_type == OUTRAGE_4444_COMPRESSED_MIPPED)
     GameBitmaps[n].format = BITMAP_FORMAT_4444;
 
@@ -398,12 +422,6 @@ int bm_tga_alloc_file(CFILE *infile, char *name, int format) {
 
   if (mipped)
     GameBitmaps[n].flags |= BF_MIPMAPPED;
-
-  if (n < 0) {
-    LOG_ERROR << "bm_tga: Failed to allocate memory.";
-    Int3();
-    return -1;
-  }
 
   upside_down = (descriptor & 0x20) >> 5;
   upside_down = 1 - upside_down;
@@ -499,12 +517,16 @@ int bm_tga_alloc_file(CFILE *infile, char *name, int format) {
     savepos = cftell(infile);
     cfseek(infile, 0, SEEK_END);
     int lastpos = cftell(infile);
-    int numleft = lastpos - savepos;
+    int numleft = std::min(lastpos - savepos, bm_tga_max_compressed_size(n, num_mips));
 
     cfseek(infile, savepos, SEEK_SET);
 
     Tga_file_data = mem_rmalloc<char>(numleft);
-    ASSERT(Tga_file_data != nullptr);
+    if (!Tga_file_data) {
+      LOG_ERROR << "bm_tga: Failed to allocate memory.";
+      bm_FreeBitmap(n);
+      return -1;
+    }
     Fake_pos = 0;
     Bad_tga = 0;
     Fake_file_size = numleft;
@@ -527,9 +549,10 @@ int bm_tga_alloc_file(CFILE *infile, char *name, int format) {
     cfseek(infile, savepos + Fake_pos, SEEK_SET);
   }
 
-  if (!read_ok)
+  if (!read_ok) {
+    bm_FreeBitmap(n);
     return -1;
-  else
+  } else
     return (n);
 }
 
@@ -657,12 +680,15 @@ int bm_page_in_file(int n) {
     savepos = cftell(infile);
     cfseek(infile, 0, SEEK_END);
     int lastpos = cftell(infile);
-    int numleft = lastpos - savepos;
+    int numleft = std::min(lastpos - savepos, bm_tga_max_compressed_size(n, num_mips));
 
     cfseek(infile, savepos, SEEK_SET);
 
     Tga_file_data = mem_rmalloc<char>(numleft);
-    ASSERT(Tga_file_data != nullptr);
+    if (!Tga_file_data) {
+      LOG_ERROR << "bm_tga: Failed to allocate memory.";
+      numleft = 0;
+    }
     Fake_pos = 0;
     Bad_tga = 0;
     Fake_file_size = numleft;
@@ -693,3 +719,72 @@ int bm_page_in_file(int n) {
 
   return 1;
 }
+
+#ifdef __DREAMCAST__
+bool bm_ReadRows(const char *filename, const std::function<void(int y, const uint16_t *pixels, int w)> &use) {
+  CFILE *infile = cfopen(filename, "rb");
+  if (!infile)
+    return false;
+
+  const int id_len = cf_ReadByte(infile);
+  cf_ReadByte(infile); // color map
+  const int type = static_cast<uint8_t>(cf_ReadByte(infile));
+  const bool is_16bit = type == OUTRAGE_4444_COMPRESSED_MIPPED || type == OUTRAGE_1555_COMPRESSED_MIPPED;
+  if (is_16bit || type == OUTRAGE_NEW_COMPRESSED_MIPPED) {
+    char name[BITMAP_NAME_LEN];
+    cf_ReadString(name, BITMAP_NAME_LEN - 1, infile);
+  } else if (type == OUTRAGE_COMPRESSED_MIPPED || type == OUTRAGE_COMPRESSED_OGF) {
+    cfseek(infile, BITMAP_NAME_LEN, SEEK_CUR);
+  } else {
+    cfclose(infile);
+    return false;
+  }
+  if (type != OUTRAGE_COMPRESSED_OGF)
+    cf_ReadByte(infile); // number of mipmaps, of which the first is the full size
+  cfseek(infile, 9, SEEK_CUR);
+  const int width = cf_ReadShort(infile);
+  const int height = cf_ReadShort(infile);
+  cfseek(infile, 2 + id_len, SEEK_CUR);
+
+  uint8_t buffer[1024];
+  int left = 0, at = 0;
+  bool ok = true;
+  auto next = [&]() -> uint8_t {
+    if (at == left) {
+      at = 0;
+      left = std::min<int>(sizeof(buffer), cfilelength(infile) - cftell(infile));
+      if (left <= 0) {
+        left = 0;
+        ok = false;
+        return 0;
+      }
+      cf_ReadBytes(buffer, left, infile);
+    }
+    return buffer[at++];
+  };
+
+  std::vector<uint16_t> row(width);
+  int run = 0;
+  uint16_t pixel = 0;
+  for (int y = 0; y < height && ok; y++) {
+    for (int x = 0; x < width && ok; x++) {
+      if (run == 0) {
+        const int command = next();
+        run = command == 0 ? 1 : command;
+        const int low = next();
+        pixel = low | next() << 8;
+        if (command == 1 || command > 250)
+          ok = false;
+        if (!is_16bit)
+          pixel = pixel == 0x07e0 ? NEW_TRANSPARENT_COLOR : OPAQUE_FLAG | (pixel >> 11) << 10 | (pixel >> 6 & 31) << 5 | (pixel & 31);
+      }
+      row[x] = pixel;
+      run--;
+    }
+    if (ok)
+      use(y, row.data(), width);
+  }
+  cfclose(infile);
+  return ok;
+}
+#endif

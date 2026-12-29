@@ -71,7 +71,7 @@ struct subtitle {
 #define MOVIE_SUBTITLE_EXTENSION ".msb"
 #define MESSAGE_LENGTH 300
 
-static subtitle Subtitles[MAX_SUBTITLES];
+static subtitle Subtitles[MAX_SUBTITLES] VM_BSS;
 int Num_subtitles;
 int Movie_subtitle_init;
 

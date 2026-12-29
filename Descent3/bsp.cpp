@@ -811,7 +811,7 @@ void BuildBSPTree() {
 
     room *rp = &Rooms[i];
 
-    for (t = rp->objects; (t != -1); t = Objects[t].next) {
+    for (t = rp->objects; (t != -1); t = ObjNext(t)) {
       object *obj = &Objects[t];
 
       if (obj->type == OBJ_NONE)
@@ -895,9 +895,9 @@ void BuildBSPTree() {
       for (k = 0; k < Rooms[i].faces[t].num_verts; k++)
         newpoly->verts[k] = Rooms[i].verts[Rooms[i].faces[t].face_verts[k]];
 
-      newpoly->plane.a = Rooms[i].faces[t].normal.x();
-      newpoly->plane.b = Rooms[i].faces[t].normal.y();
-      newpoly->plane.c = Rooms[i].faces[t].normal.z();
+      newpoly->plane.a = vector(Rooms[i].faces[t].normal).x();
+      newpoly->plane.b = vector(Rooms[i].faces[t].normal).y();
+      newpoly->plane.c = vector(Rooms[i].faces[t].normal).z();
 
       CalculatePolygonPlane(newpoly);
 
@@ -1027,9 +1027,9 @@ void BuildSingleBSPTree(int roomnum) {
     for (k = 0; k < Rooms[i].faces[t].num_verts; k++)
       newpoly->verts[k] = Rooms[i].verts[Rooms[i].faces[t].face_verts[k]];
 
-    newpoly->plane.a = Rooms[i].faces[t].normal.x();
-    newpoly->plane.b = Rooms[i].faces[t].normal.y();
-    newpoly->plane.c = Rooms[i].faces[t].normal.z();
+    newpoly->plane.a = vector(Rooms[i].faces[t].normal).x();
+    newpoly->plane.b = vector(Rooms[i].faces[t].normal).y();
+    newpoly->plane.c = vector(Rooms[i].faces[t].normal).z();
 
     CalculatePolygonPlane(newpoly);
 
@@ -1074,7 +1074,8 @@ static inline int BSPPointInPolygon(vector *pos, bspnode *node) {
   {
     room *rp = &Rooms[node->node_roomnum];
     face *fp = &rp->faces[node->node_facenum];
-    if (!(BSPInMinMax(pos, &fp->min_xyz, &fp->max_xyz)))
+    vector min_xyz = fp->min_xyz, max_xyz = fp->max_xyz;
+    if (!(BSPInMinMax(pos, &min_xyz, &max_xyz)))
       return 0;
 
     // Test to see if this point in inside the polygon

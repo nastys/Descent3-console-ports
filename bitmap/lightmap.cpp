@@ -26,8 +26,15 @@
 #include "pserror.h"
 
 static int Num_of_lightmaps = 0;
-static uint16_t Free_lightmap_list[MAX_LIGHTMAPS];
+static uint16_t Free_lightmap_list[MAX_LIGHTMAPS] VM_BSS;
+#ifdef __DREAMCAST__
+paged_array<bms_lightmap, MAX_LIGHTMAPS> GameLightmaps;
+void (*lm_BeforeAccess)(int handle) = nullptr;
+bool (*lm_ReadSource)(int handle, uint16_t *data) = nullptr;
+uint16_t (*lm_ReadTexel)(int handle, int x, int y) = nullptr;
+#else
 bms_lightmap GameLightmaps[MAX_LIGHTMAPS];
+#endif
 static int Lightmap_mem_used = 0;
 // Sets all the lightmaps to unused
 void lm_InitLightmaps() {
@@ -55,8 +62,15 @@ int lm_AllocLightmap(int w, int h) {
   int n; //,i;
   if (Num_of_lightmaps == MAX_LIGHTMAPS)
     Int3(); // Ran out of lightmaps!
+#ifdef __DREAMCAST__
+  if (Num_of_lightmaps == MAX_LIGHTMAPS)
+    Error("This level has too many lightmaps");
+#endif
 
   n = Free_lightmap_list[Num_of_lightmaps++];
+#ifdef __DREAMCAST__
+  GameLightmaps.Reserve(n);
+#endif
   ASSERT(GameLightmaps[n].used == 0);
   // If no go on the malloc, bail out with -1
 
@@ -73,6 +87,10 @@ int lm_AllocLightmap(int w, int h) {
   GameLightmaps[n].used = 1;
   GameLightmaps[n].cache_slot = -1;
   GameLightmaps[n].flags = LF_CHANGED;
+#ifdef __DREAMCAST__
+  GameLightmaps[n].source = 0;
+  GameLightmaps[n].checksum = 0;
+#endif
   // Figure out square size
   // Find power of 2 number
   int res = std::max(w, h);
@@ -137,6 +155,10 @@ uint16_t *lm_data(int handle) {
     return nullptr;
   }
 
+#ifdef __DREAMCAST__
+  if (lm_BeforeAccess)
+    lm_BeforeAccess(handle);
+#endif
   d = GameLightmaps[handle].data;
   return (d);
 }

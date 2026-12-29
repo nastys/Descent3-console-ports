@@ -406,6 +406,7 @@
 
 #include <cstdlib>
 
+#include "split_screen.h"
 #include "controls.h"
 
 #include "object.h"
@@ -471,19 +472,38 @@ void DoCommands();
 
 static void ToggleHeadlightControlState();
 
+#ifdef __DREAMCAST__
+bool Use_item_after_menu = false;
+#endif
+
 //	LIST OF NEEDS
 ct_function Controller_needs[NUM_CONTROLLER_FUNCTIONS] = {
+#ifdef __DREAMCAST__
+    // Right trigger to go forward, left to go back. A and B fire, X is the afterburner, and tapping Y drops a flare.
+    // Buttons 10 to 16 are A, B, X, left, right, up and down while holding Y, and 17 is just holding it. On controllers
+    // with more, C and Z change weapons, D is the headlight, and the second stick slides.
+    {ctfFORWARD_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, CT_Z_AXIS, 0, 0, 0},
+#else
     {ctfFORWARD_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, 0, 0, 0, 0},
+#endif
     {ctfFORWARD_THRUSTKEY, ctTime, ctKey, ctKey, KEY_A, 0, 0, 0},
     {ctfREVERSE_THRUSTKEY, ctTime, ctKey, ctKey, KEY_Z, 0, 0, 0},
     {ctfFORWARD_BUTTON, ctTime, ctButton, ctButton, 0, 0, 0, 0},
     {ctfREVERSE_BUTTON, ctTime, ctButton, ctButton, 0, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfUP_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, CT_U_AXIS, 0, 0, 0},
+#else
     {ctfUP_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, CT_V_AXIS, 0, 0, 0},
+#endif
     {ctfUP_BUTTON, ctDigital, ctPOV, ctButton, JOYPOV_UP, 0, 0, 0},
     {ctfUP_THRUSTKEY, ctTime, ctKey, ctKey, KEY_PADMINUS, 0, 0, 0},
     {ctfDOWN_BUTTON, ctDigital, ctPOV, ctButton, JOYPOV_DOWN, 0, 0, 0},
     {ctfDOWN_THRUSTKEY, ctTime, ctKey, ctKey, KEY_PADPLUS, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfRIGHT_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, CT_R_AXIS, 0, 0, 0},
+#else
     {ctfRIGHT_THRUSTAXIS, ctAnalog, ctAxis, ctAxis, CT_U_AXIS, 0, 0, 0},
+#endif
     {ctfRIGHT_BUTTON, ctDigital, ctPOV, ctButton, JOYPOV_RIGHT, 0, 0, 0},
     {ctfRIGHT_THRUSTKEY, ctTime, ctKey, ctKey, KEY_PAD3, 0, 0, 0},
     {ctfLEFT_BUTTON, ctDigital, ctPOV, ctButton, JOYPOV_LEFT, 0, 0, 0},
@@ -493,7 +513,11 @@ ct_function Controller_needs[NUM_CONTROLLER_FUNCTIONS] = {
     {ctfPITCH_DOWNBUTTON, ctDigital, ctButton, ctButton, 0, 0, 0, 0},
     {ctfPITCH_UPKEY, ctTime, ctKey, ctKey, KEY_DOWN, KEY_PAD2, 0, 0},
     {ctfPITCH_UPBUTTON, ctDigital, ctButton, ctButton, 0, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfBANK_RIGHTAXIS, ctAnalog, ctAxis, ctAxis, 0, 0, 0, 0},
+#else
     {ctfBANK_RIGHTAXIS, ctAnalog, ctAxis, ctAxis, CT_R_AXIS, 0, 0, 0},
+#endif
     {ctfBANK_RIGHTKEY, ctTime, ctKey, ctKey, KEY_E, KEY_PAD9, 0, 0},
     {ctfBANK_RIGHTBUTTON, ctDigital, ctButton, ctButton, 0, 0, 0, 0},
     {ctfBANK_LEFTKEY, ctTime, ctKey, ctKey, KEY_Q, KEY_PAD7, 0, 0},
@@ -510,11 +534,23 @@ ct_function Controller_needs[NUM_CONTROLLER_FUNCTIONS] = {
     {ctfFIRESECONDARY_KEY, ctTime, ctKey, ctKey, KEY_SPACEBAR, 0, 0, 0},
     {ctfTOGGLE_SLIDEBUTTON, ctTime, ctButton, ctButton, 0, 0, 0, 0},
     {ctfTOGGLE_SLIDEKEY, ctTime, ctKey, ctKey, KEY_LALT, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfTOGGLE_BANKBUTTON, ctTime, ctButton, ctButton, 17, 0, 0, 0},
+#else
     {ctfTOGGLE_BANKBUTTON, ctTime, ctButton, ctButton, 0, 0, 0, 0},
+#endif
     {ctfTOGGLE_BANKKEY, ctTime, ctKey, ctKey, 0, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfFIREFLARE_BUTTON, ctTime, ctButton, ctMouseButton, 4, 3, 0, 0},
+#else
     {ctfFIREFLARE_BUTTON, ctTime, ctButton, ctMouseButton, 3, 3, 0, 0},
+#endif
     {ctfFIREFLARE_KEY, ctDownCount, ctKey, ctKey, KEY_F, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfAFTERBURN_BUTTON, ctTime, ctButton, ctButton, 3, 0, 0, 0},
+#else
     {ctfAFTERBURN_BUTTON, ctTime, ctButton, ctButton, 0, 0, 0, 0},
+#endif
     {ctfAFTERBURN_KEY, ctTime, ctKey, ctKey, KEY_S, 0, 0, 0},
     {ctfAUTOMAP_KEY, ctDownCount, ctKey, ctKey, KEY_TAB, 0, 0, 0},
     {ctfPREV_INVKEY, ctDownCount, ctKey, ctKey, KEY_LBRACKET, 0, 0, 0},
@@ -524,18 +560,46 @@ ct_function Controller_needs[NUM_CONTROLLER_FUNCTIONS] = {
     {ctfNEXT_CNTMSKEY, ctDownCount, ctKey, ctKey, KEY_RAPOSTRO, 0, 0, 0},
     {ctfCNTMS_USEKEY, ctDownCount, ctKey, ctKey, KEY_ENTER, 0, 0, 0},
     {ctfHEADLIGHT_KEY, ctDownCount, ctKey, ctKey, KEY_H, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfHEADLIGHT_BUTTON, ctDownCount, ctButton, ctButton, 12, 7, 0, 0},
+#else
     {ctfHEADLIGHT_BUTTON, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#endif
     {ctfAUTOMAP_BUTTON, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfPREV_INVBTN, ctDownCount, ctButton, ctButton, 13, 0, 0, 0},
+#else
     {ctfPREV_INVBTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#endif
+#ifdef __DREAMCAST__
+    {ctfNEXT_INVBTN, ctDownCount, ctButton, ctButton, 14, 0, 0, 0},
+#else
     {ctfNEXT_INVBTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#endif
+#ifdef __DREAMCAST__
+    {ctfINV_USEBTN, ctDownCount, ctButton, ctButton, 15, 0, 0, 0},
+#else
     {ctfINV_USEBTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#endif
     {ctfPREV_CNTMSBTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
     {ctfNEXT_CNTMSBTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfCNTMS_USEBTN, ctDownCount, ctButton, ctMouseButton, 16, 4, 0, 0},
+#else
     {ctfCNTMS_USEBTN, ctDownCount, ctButton, ctMouseButton, 4, 4, 0, 0},
+#endif
     {ctfWPNSEL_PCYCLEKEY, ctDownCount, ctKey, ctKey, KEY_COMMA, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfWPNSEL_PCYCLEBTN, ctDownCount, ctButton, ctButton, 10, 5, 0, 0},
+#else
     {ctfWPNSEL_PCYCLEBTN, ctDownCount, ctButton, ctMouseButton, 0, 5, 0, 0},
+#endif
     {ctfWPNSEL_SCYCLEKEY, ctDownCount, ctKey, ctKey, KEY_PERIOD, 0, 0, 0},
+#ifdef __DREAMCAST__
+    {ctfWPNSEL_SCYCLEBTN, ctDownCount, ctButton, ctButton, 11, 6, 0, 0},
+#else
     {ctfWPNSEL_SCYCLEBTN, ctDownCount, ctButton, ctMouseButton, 0, 6, 0, 0},
+#endif
     {ctfREARVIEW_KEY, ctDownCount, ctKey, ctKey, KEY_R, 0, 0, 0},
     {ctfREARVIEW_BTN, ctDownCount, ctButton, ctButton, 0, 0, 0, 0},
     {ctfAUDIOTAUNT1_KEY, ctDownCount, ctKey, ctKey, 0, 0, 0, 0},
@@ -557,6 +621,15 @@ static inline float ramp_control_value(float val, float limit, float &ramp_state
   old_ramp_delta = val;
 
   return ramp_state;
+}
+
+// The second player at the console has no keyboard, and isn't in the menus of the first one
+static bool OnlyController() {
+#ifdef __DREAMCAST__
+  return PlayingAsSecond();
+#else
+  return false;
+#endif
 }
 
 //	INITIALIZATION FUNCTIONS
@@ -687,13 +760,20 @@ void ResumeControls() {
   if (i > 0) {
     Controller->set_controller_deadzone(1, atof(GameArgs[i + 1]));
   }
+#ifdef __DREAMCAST__
+  SplitCopyControls();
+#endif
 }
 
 //	INTERFACE FUNCTIONS
 
 void PollControls() {
   //	only read at the specified rate to keep things consistant. manager control system timer
+#ifdef __DREAMCAST__
+  if (!Control_poll_flag && !PlayingAsSecond())
+#else
   if (!Control_poll_flag)
+#endif
     return;
   if (Controller)
     Controller->poll();
@@ -718,7 +798,12 @@ void ReadPlayerControls(game_controls *controls) {
   //	keyboard uses game frametime
   // controller uses polled control frametime
 
+#ifdef __DREAMCAST__
+  // The second player can go on while the first one is in a menu
+  if (!Control_poll_flag && !PlayingAsSecond()) {
+#else
   if (!Control_poll_flag) {
+#endif
     memset(controls, 0, sizeof(game_controls));
     return;
   }
@@ -755,11 +840,11 @@ void DoMovement(game_controls *controls) {
   controls->afterburn_thrust = 0.0f;
 
   //	only read controls in game interface mode.
-  if (Game_interface_mode != GAME_INTERFACE)
+  if (Game_interface_mode != GAME_INTERFACE && !OnlyController())
     return;
 
   // keyboard (always do this first.)
-  if (!Doing_input_message)
+  if (!Doing_input_message && !OnlyController())
     DoKeyboardMovement(controls);
 
   // controller
@@ -987,11 +1072,11 @@ void DoWeapons(game_controls *controls) {
   controls->fire_flare_down_count = 0;
 
   //	only read controls in game interface mode.
-  if (Game_interface_mode != GAME_INTERFACE)
+  if (Game_interface_mode != GAME_INTERFACE && !OnlyController())
     return;
 
   //	Reads in values to Controls structure
-  if (!Doing_input_message)
+  if (!Doing_input_message && !OnlyController())
     DoKeyboardWeapons(controls);
 
   DoControllerWeapons(controls);
@@ -1093,7 +1178,7 @@ void DoMisc(game_controls *controls) {
   controls->rearview_down_count = 0;
   controls->rearview_down_state = false;
 
-  if (!Doing_input_message)
+  if (!Doing_input_message && !OnlyController())
     DoKeyboardMisc(controls);
   DoControllerMisc(controls);
 
@@ -1302,6 +1387,13 @@ void DoControllerMisc(game_controls *controls) {
     }
     InventorySwitch(true);
   }
+
+#ifdef __DREAMCAST__
+  if (Use_item_after_menu && !PlayingAsSecond()) {
+    Use_item_after_menu = false;
+    use_inv.value = 1.0f;
+  }
+#endif
 
   for (i = 0; i < (int)use_inv.value; i++) {
     int type, id;

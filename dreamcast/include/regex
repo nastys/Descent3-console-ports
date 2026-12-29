@@ -1,0 +1,75 @@
+// The port uses this in place of the standard library's <regex>, which adds over 100 KB of code. The game only looks for file
+// names with it, and those patterns consist of characters, "\" followed by a character, "." and "[...]", each of which "+" or
+// "*" can follow. Anything else isn't supported.
+
+#pragma once
+
+#include <string>
+
+namespace std {
+
+namespace regex_constants {
+enum syntax_option_type { ECMAScript = 0, icase = 1 };
+}
+
+class regex {
+public:
+  static constexpr auto icase = regex_constants::icase;
+
+  regex() = default;
+  explicit regex(const char *pattern, regex_constants::syntax_option_type options = regex_constants::ECMAScript)
+      : pattern(pattern), any_case(options == regex_constants::icase) {}
+
+  bool matches(const char *s) const { return Match(pattern.c_str(), s); }
+
+private:
+  static char Lower(char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; }
+  bool Same(char a, char b) const { return any_case ? Lower(a) == Lower(b) : a == b; }
+
+  // Whether the item at p stands for c, and where the next one is
+  bool MatchItem(const char *p, char c, const char *&next) const {
+    if (*p == '[') {
+      bool found = false;
+      for (p++; *p && *p != ']'; p++)
+        found |= Same(*p, c);
+      next = *p ? p + 1 : p;
+      return found;
+    }
+    if (*p == '\\' && p[1]) {
+      next = p + 2;
+      return Same(p[1], c);
+    }
+    next = p + 1;
+    return *p == '.' || Same(*p, c);
+  }
+
+  bool Match(const char *p, const char *s) const {
+    for (;;) {
+      if (!*p)
+        return !*s;
+      const char *next;
+      const bool fits = MatchItem(p, *s, next) && *s;
+      if (*next == '*' || *next == '+') {
+        // As few as possible first
+        if (*next == '*' && Match(next + 1, s))
+          return true;
+        for (; *s && MatchItem(p, *s, next); s++) {
+          if (Match(next + 1, s + 1))
+            return true;
+        }
+        return false;
+      }
+      if (!fits)
+        return false;
+      p = next;
+      s++;
+    }
+  }
+
+  string pattern;
+  bool any_case = false;
+};
+
+inline bool regex_match(const string &s, const regex &r) { return r.matches(s.c_str()); }
+
+} // namespace std

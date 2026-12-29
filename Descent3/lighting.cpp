@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #include "3d.h"
 #include "gametexture.h"
@@ -53,7 +54,11 @@
 // How much memory set aside for dynamic lightmaps
 // Currently 3 megs
 
+#ifdef __DREAMCAST__
+int DYNAMIC_LIGHTMAP_MEMORY = 128 * 1024;
+#else
 int DYNAMIC_LIGHTMAP_MEMORY = 1000000;
+#endif
 #define MAX_DYNAMIC_LIGHTMAPS 2000
 
 struct volume_object {
@@ -67,14 +72,16 @@ static uint16_t *Dynamic_lightmap_memory = nullptr;
 static float Light_component_scalar[32];
 float Ubyte_to_float[256];
 
-static uint8_t Lmi_spoken_for[MAX_LIGHTMAP_INFOS / 8];
+static uint8_t Lmi_spoken_for[MAX_LIGHTMAP_INFOS / 8] VM_BSS;
 
 static dynamic_lightmap *Dynamic_lightmaps;
 static dynamic_face Dynamic_face_list[MAX_DYNAMIC_FACES];
 static uint16_t Specular_face_list[MAX_DYNAMIC_FACES];
 static volume_object Dynamic_volume_object_list[MAX_VOLUME_OBJECTS];
 static dynamic_cell Dynamic_cell_list[MAX_DYNAMIC_CELLS];
+#ifndef __DREAMCAST__
 static int Specular_maps[NUM_DYNAMIC_CLASSES];
+#endif
 
 static uint16_t Edges_to_blend[MAX_DYNAMIC_LIGHTMAPS];
 static int Num_edges_to_blend = 0;
@@ -93,7 +100,62 @@ static int Destroyed_light_faces_this_frame[MAX_DESTROYED_LIGHTS_PER_FRAME];
 
 static void FreeLighting();
 static int GetFreeDynamicLightmap(int w, int h);
-static void BlendLightingEdges(lightmap_info *lmi_ptr);
+static void BlendLightingEdges(lightmap_info *lmi_ptr, int lmi_handle);
+
+#ifdef __DREAMCAST__
+// VERTEX(i) and UV(i) return a corner of the face and its place in the lightmap, in texels
+template <typename VERTEX, typename UV>
+static lightmap_geometry FindLightmapGeometry(const lightmap_info &lmi, const vector &normal, int num_verts,
+                                              VERTEX vertex, UV uv) {
+  lightmap_geometry g;
+  g.normal = normal;
+  g.xspacing = lmi.xspacing;
+  g.yspacing = lmi.yspacing;
+
+  // The two corners which are furthest apart in the lightmap give the most precise result
+  int from = 0, to = 0;
+  float best = 0;
+  for (int i = 0; i < num_verts; i++) {
+    for (int j = i + 1; j < num_verts; j++) {
+      const auto a = uv(i), b = uv(j);
+      const float x = b.first - a.first, y = b.second - a.second, size = x * x + y * y;
+      if (size > best)
+        best = size, from = i, to = j;
+    }
+  }
+  const auto start = uv(from), end = uv(to);
+  const float x = (end.first - start.first) * g.xspacing, y = (end.second - start.second) * g.yspacing;
+  const vector edge = vertex(to) - vertex(from), side = vm_Cross3Product(edge, normal);
+  // edge is x * rvec - y * uvec
+  g.facematrix.fvec = -normal;
+  g.facematrix.rvec = edge * x + side * y;
+  g.facematrix.uvec = side * x - edge * y;
+  if (vm_NormalizeVector(&g.facematrix.rvec) == 0 || vm_NormalizeVector(&g.facematrix.uvec) == 0)
+    vm_VectorToMatrix(&g.facematrix, &g.facematrix.fvec, nullptr, nullptr);
+  g.upper_left = vertex(from) - g.facematrix.rvec * (start.first * g.xspacing) +
+                 g.facematrix.uvec * (start.second * g.yspacing);
+  return g;
+}
+
+lightmap_geometry GetLightmapGeometry(const room *rp, const face *fp) {
+  const lightmap_info &lmi = LightmapInfo[fp->lmi_handle];
+  const float w = lm_w(lmi.lm_handle), h = lm_h(lmi.lm_handle);
+  return FindLightmapGeometry(
+      lmi, fp->normal, fp->num_verts, [&](int i) -> vector { return rp->verts[fp->face_verts[i]]; },
+      [&](int i) {
+        const roomUVL &uvl = fp->face_uvls[i];
+        return std::pair<float, float>(uvl.u2 * w - lmi.x1, uvl.v2 * h - lmi.y1);
+      });
+}
+
+lightmap_geometry GetLightmapGeometry(const bsp_info *sm, const polyface *poly_fp, const lightmap_object_face *fp) {
+  const lightmap_info &lmi = LightmapInfo[fp->lmi_handle];
+  const float w = lm_w(lmi.lm_handle), h = lm_h(lmi.lm_handle);
+  return FindLightmapGeometry(
+      lmi, poly_fp->normal, poly_fp->nverts, [&](int i) -> vector { return sm->verts[poly_fp->vertnums[i]]; },
+      [&](int i) { return std::pair<float, float>(fp->u2[i] * w - lmi.x1, fp->v2[i] * h - lmi.y1); });
+}
+#endif
 static void ApplyLightingToExternalRoom(vector *pos, int roomnum, float light_dist, float red_scale, float green_scale,
                                         float blue_scale, vector *light_direction, float dot_range);
 static void StartLightingInstance(vector *pos, matrix *orient);
@@ -116,7 +178,10 @@ void FreeLighting() {
 // Sets up our dynamic lighting maps
 // and tables
 void InitDynamicLighting() {
-  int i, cl, size;
+#ifndef __DREAMCAST__
+  int cl, size;
+#endif
+  int i;
 
   LOG_INFO << "Initializing dynamic lighting.";
 
@@ -127,10 +192,12 @@ void InitDynamicLighting() {
   for (i = 16; i < 32; i++)
     Light_component_scalar[i] = 1.0;
 
+#ifndef __DREAMCAST__ // nothing uses these
   for (cl = 0, size = 128; size >= 2; size >>= 1, cl++) {
     Specular_maps[cl] = lm_AllocLightmap(size, size);
     ASSERT(Specular_maps[cl] != BAD_LM_INDEX);
   }
+#endif
 
   // Init our dynamic memory
   if (Mem_low_memory_mode) {
@@ -214,8 +281,7 @@ int GetFreeDynamicLightmap(int w, int h) {
 }
 
 // Makes all the edges of dynamic lighting blend into the body of the lightmap
-void BlendLightingEdges(lightmap_info *lmi_ptr) {
-  int lmi_handle = lmi_ptr - LightmapInfo;
+void BlendLightingEdges(lightmap_info *lmi_ptr, int lmi_handle) {
   int h = lmi_h(lmi_handle);
   int w = lmi_w(lmi_handle);
   int lm_handle = lmi_ptr->lm_handle;
@@ -310,12 +376,17 @@ void ApplyLightingToExternalRoom(vector *pos, int roomnum, float light_dist, flo
     int yres = lmi_h(fp->lmi_handle);
 
     lightmap_info *lmi_ptr = &LightmapInfo[fp->lmi_handle];
+#ifdef __DREAMCAST__
+    const lightmap_geometry geometry = GetLightmapGeometry(rp, fp), *geo_ptr = &geometry;
+#else
+    const lightmap_info *geo_ptr = lmi_ptr;
+#endif
     // Lightmap width and height
     int lmw = lm_w(lmi_ptr->lm_handle);
 
     // Check for backfaces
-    vector subvec = *pos - lmi_ptr->upper_left;
-    float dist_from_plane = fabs(vm_DotProduct(&subvec, &lmi_ptr->normal));
+    vector subvec = *pos - vector(geo_ptr->upper_left);
+    float dist_from_plane = fabs(vm_Dot3Product(subvec, vector(geo_ptr->normal)));
 
     if (dist_from_plane > light_dist)
       continue;
@@ -324,7 +395,7 @@ void ApplyLightingToExternalRoom(vector *pos, int roomnum, float light_dist, flo
       // If this is a directional light, check for backfaces
       vector norm_vec = *pos - rp->verts[fp->face_verts[0]];
 
-      if (vm_Dot3Product(norm_vec, lmi_ptr->normal) < 0) {
+      if (vm_Dot3Product(norm_vec, vector(geo_ptr->normal)) < 0) {
         // Backface, skip this light
         continue;
       }
@@ -342,27 +413,30 @@ void ApplyLightingToExternalRoom(vector *pos, int roomnum, float light_dist, flo
 
     // Compute face matrix
     matrix facematrix;
-    vector fvec = -lmi_ptr->normal;
+    vector fvec = -vector(geo_ptr->normal);
     vm_VectorToMatrix(&facematrix, &fvec, nullptr, nullptr);
+#ifdef __DREAMCAST__
+    facematrix = geometry.facematrix;
+#endif
 
     // Get upper left vector of face
-    vector base_vector = lmi_ptr->upper_left;
+    vector base_vector = vector(geo_ptr->upper_left);
 
     // Get the area of effect for this light
     float area_of_effect = (1.0 - (dist_from_plane / light_dist)) * light_dist;
-    vector touch_vector = *pos - (lmi_ptr->normal * dist_from_plane);
+    vector touch_vector = *pos - (vector(geo_ptr->normal) * dist_from_plane);
 
     subvec = touch_vector - base_vector;
     float rdist = vm_DotProduct(&subvec, &facematrix.rvec);
     float udist = -vm_DotProduct(&subvec, &facematrix.uvec);
-    int x_add = 1 + ((area_of_effect + (lmi_ptr->xspacing / 2)) / lmi_ptr->xspacing);
-    int y_add = 1 + ((area_of_effect + (lmi_ptr->yspacing / 2)) / lmi_ptr->yspacing);
+    int x_add = 1 + ((area_of_effect + (geo_ptr->xspacing / 2)) / geo_ptr->xspacing);
+    int y_add = 1 + ((area_of_effect + (geo_ptr->yspacing / 2)) / geo_ptr->yspacing);
 
     // Get the rectangle of the lightmap that we want to light
-    int start_x = (rdist / lmi_ptr->xspacing) - x_add;
-    int start_y = (udist / lmi_ptr->yspacing) - y_add;
-    int end_x = (rdist / lmi_ptr->xspacing) + x_add + .5;
-    int end_y = (udist / lmi_ptr->yspacing) + y_add + .5;
+    int start_x = (rdist / geo_ptr->xspacing) - x_add;
+    int start_y = (udist / geo_ptr->yspacing) - y_add;
+    int end_x = (rdist / geo_ptr->xspacing) + x_add + .5;
+    int end_y = (udist / geo_ptr->yspacing) + y_add + .5;
 
     if (end_x < 0 || end_y < 0 || start_x >= (xres) || start_y >= (yres))
       continue;
@@ -469,20 +543,20 @@ void ApplyLightingToExternalRoom(vector *pos, int roomnum, float light_dist, flo
 
     vector element_vec;
 
-    base_vector -= (start_y * (facematrix.uvec * lmi_ptr->yspacing));
-    base_vector += (start_x * (facematrix.rvec * lmi_ptr->xspacing));
+    base_vector -= (start_y * (facematrix.uvec * geo_ptr->yspacing));
+    base_vector += (start_x * (facematrix.rvec * geo_ptr->xspacing));
 
-    base_vector -= ((facematrix.uvec / 2) * lmi_ptr->yspacing);
-    base_vector += ((facematrix.rvec / 2) * lmi_ptr->xspacing);
+    base_vector -= ((facematrix.uvec / 2) * geo_ptr->yspacing);
+    base_vector += ((facematrix.rvec / 2) * geo_ptr->xspacing);
 
     // Go through and change each element of this lightmap
     // SLOW!
 
     int texel_num = ((start_y + lmi_ptr->y1) * lmw) + start_x + lmi_ptr->x1;
-    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * lmi_ptr->yspacing), texel_num += lmw) {
+    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * geo_ptr->yspacing), texel_num += lmw) {
       element_vec = base_vector;
 
-      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * lmi_ptr->xspacing)) {
+      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * geo_ptr->xspacing)) {
         int lightmap_texel_num = texel_num + x;
 
         uint16_t lightmap_texel = dest_data[lightmap_texel_num];
@@ -635,9 +709,10 @@ void ApplyLightingToSubmodel(object *obj, poly_model *pm, bsp_info *sm, float li
   // Now the Light_position is in the submodels frame of reference
   for (i = 0; i < sm->num_faces; i++) {
     // check to see if this face is within reach
-    if (Light_max_xyz.y() < sm->face_min[i].y() || sm->face_max[i].y() < Light_min_xyz.y() ||
-        Light_max_xyz.x() < sm->face_min[i].x() || sm->face_max[i].x() < Light_min_xyz.x() ||
-        Light_max_xyz.z() < sm->face_min[i].z() || sm->face_max[i].z() < Light_min_xyz.z())
+    vector face_min, face_max;
+    GetFaceBounds(sm, i, &face_min, &face_max);
+    if (Light_max_xyz.y() < face_min.y() || face_max.y() < Light_min_xyz.y() || Light_max_xyz.x() < face_min.x() ||
+        face_max.x() < Light_min_xyz.x() || Light_max_xyz.z() < face_min.z() || face_max.z() < Light_min_xyz.z())
       continue;
 
     // Ok, now we know that this light touches this face
@@ -656,14 +731,19 @@ void ApplyLightingToSubmodel(object *obj, poly_model *pm, bsp_info *sm, float li
     int yres = lmi_h(fp->lmi_handle);
 
     lightmap_info *lmi_ptr = &LightmapInfo[fp->lmi_handle];
+#ifdef __DREAMCAST__
+    const lightmap_geometry geometry = GetLightmapGeometry(sm, &sm->faces[i], fp), *geo_ptr = &geometry;
+#else
+    const lightmap_info *geo_ptr = lmi_ptr;
+#endif
     // Lightmap width and height
     int lmw = lm_w(lmi_ptr->lm_handle);
 
     // Check for backfaces
     // Get upper left vector of face
-    vector base_vector = lmi_ptr->upper_left;
-    vector subvec = light_pos - lmi_ptr->upper_left;
-    float dist_from_plane = fabs(vm_DotProduct(&subvec, &lmi_ptr->normal));
+    vector base_vector = vector(geo_ptr->upper_left);
+    vector subvec = light_pos - vector(geo_ptr->upper_left);
+    float dist_from_plane = fabs(vm_Dot3Product(subvec, vector(geo_ptr->normal)));
 
     if (dist_from_plane > light_dist)
       continue;
@@ -672,7 +752,7 @@ void ApplyLightingToSubmodel(object *obj, poly_model *pm, bsp_info *sm, float li
       // If this is a directional light, check for backfaces
       vector norm_vec = light_pos - base_vector;
 
-      if (vm_Dot3Product(norm_vec, lmi_ptr->normal) < 0) {
+      if (vm_Dot3Product(norm_vec, vector(geo_ptr->normal)) < 0) {
         // Backface, skip this face
         continue;
       }
@@ -692,24 +772,27 @@ void ApplyLightingToSubmodel(object *obj, poly_model *pm, bsp_info *sm, float li
 
     // Compute face matrix
     matrix facematrix;
-    vector fvec = -lmi_ptr->normal;
+    vector fvec = -vector(geo_ptr->normal);
     vm_VectorToMatrix(&facematrix, &fvec, nullptr, nullptr);
+#ifdef __DREAMCAST__
+    facematrix = geometry.facematrix;
+#endif
 
     // Get the area of effect for this light
     float area_of_effect = (1.0 - (dist_from_plane / light_dist)) * light_dist;
-    vector touch_vector = light_pos - (lmi_ptr->normal * dist_from_plane);
+    vector touch_vector = light_pos - (vector(geo_ptr->normal) * dist_from_plane);
 
     subvec = touch_vector - base_vector;
     float rdist = vm_DotProduct(&subvec, &facematrix.rvec);
     float udist = -vm_DotProduct(&subvec, &facematrix.uvec);
-    int x_add = 1 + ((area_of_effect + (lmi_ptr->xspacing / 2)) / lmi_ptr->xspacing);
-    int y_add = 1 + ((area_of_effect + (lmi_ptr->yspacing / 2)) / lmi_ptr->yspacing);
+    int x_add = 1 + ((area_of_effect + (geo_ptr->xspacing / 2)) / geo_ptr->xspacing);
+    int y_add = 1 + ((area_of_effect + (geo_ptr->yspacing / 2)) / geo_ptr->yspacing);
 
     // Get the rectangle of the lightmap that we want to light
-    int start_x = (rdist / lmi_ptr->xspacing) - x_add;
-    int start_y = (udist / lmi_ptr->yspacing) - y_add;
-    int end_x = (rdist / lmi_ptr->xspacing) + x_add + .5;
-    int end_y = (udist / lmi_ptr->yspacing) + y_add + .5;
+    int start_x = (rdist / geo_ptr->xspacing) - x_add;
+    int start_y = (udist / geo_ptr->yspacing) - y_add;
+    int end_x = (rdist / geo_ptr->xspacing) + x_add + .5;
+    int end_y = (udist / geo_ptr->yspacing) + y_add + .5;
 
     if (end_x < 0 || end_y < 0 || start_x >= (xres) || start_y >= (yres))
       continue;
@@ -818,20 +901,20 @@ void ApplyLightingToSubmodel(object *obj, poly_model *pm, bsp_info *sm, float li
 
     vector element_vec;
 
-    base_vector -= (start_y * (facematrix.uvec * lmi_ptr->yspacing));
-    base_vector += (start_x * (facematrix.rvec * lmi_ptr->xspacing));
+    base_vector -= (start_y * (facematrix.uvec * geo_ptr->yspacing));
+    base_vector += (start_x * (facematrix.rvec * geo_ptr->xspacing));
 
-    base_vector -= ((facematrix.uvec / 2) * lmi_ptr->yspacing);
-    base_vector += ((facematrix.rvec / 2) * lmi_ptr->xspacing);
+    base_vector -= ((facematrix.uvec / 2) * geo_ptr->yspacing);
+    base_vector += ((facematrix.rvec / 2) * geo_ptr->xspacing);
 
     // Go through and change each element of this lightmap
     // SLOW!
 
     int texel_num = ((start_y + lmi_ptr->y1) * lmw) + start_x + lmi_ptr->x1;
-    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * lmi_ptr->yspacing), texel_num += lmw) {
+    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * geo_ptr->yspacing), texel_num += lmw) {
       element_vec = base_vector;
 
-      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * lmi_ptr->xspacing)) {
+      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * geo_ptr->xspacing)) {
         int lightmap_texel_num = texel_num + x;
 
         uint16_t lightmap_texel = dest_data[lightmap_texel_num];
@@ -1103,12 +1186,17 @@ void ApplyLightingToRooms(vector *pos, int roomnum, float light_dist, float red_
     int yres = lmi_h(fp->lmi_handle);
 
     lightmap_info *lmi_ptr = &LightmapInfo[fp->lmi_handle];
+#ifdef __DREAMCAST__
+    const lightmap_geometry geometry = GetLightmapGeometry(rp, fp), *geo_ptr = &geometry;
+#else
+    const lightmap_info *geo_ptr = lmi_ptr;
+#endif
     // Lightmap width and height
     int lmw = lm_w(lmi_ptr->lm_handle);
 
     // Check for backfaces
-    vector subvec = *pos - lmi_ptr->upper_left;
-    float dist_from_plane = fabs(vm_DotProduct(&subvec, &lmi_ptr->normal));
+    vector subvec = *pos - vector(geo_ptr->upper_left);
+    float dist_from_plane = fabs(vm_Dot3Product(subvec, vector(geo_ptr->normal)));
 
     if (dist_from_plane > light_dist)
       continue;
@@ -1117,7 +1205,7 @@ void ApplyLightingToRooms(vector *pos, int roomnum, float light_dist, float red_
       // If this is a directional light, check for backfaces
       vector norm_vec = *pos - rp->verts[fp->face_verts[0]];
 
-      if (vm_Dot3Product(norm_vec, lmi_ptr->normal) < 0) {
+      if (vm_Dot3Product(norm_vec, vector(geo_ptr->normal)) < 0) {
         // Backface, skip this light
         continue;
       }
@@ -1141,27 +1229,30 @@ void ApplyLightingToRooms(vector *pos, int roomnum, float light_dist, float red_
 
     // Compute face matrix
     matrix facematrix;
-    vector fvec = -lmi_ptr->normal;
+    vector fvec = -vector(geo_ptr->normal);
     vm_VectorToMatrix(&facematrix, &fvec, nullptr, nullptr);
+#ifdef __DREAMCAST__
+    facematrix = geometry.facematrix;
+#endif
 
     // Get upper left vector of face
-    vector base_vector = lmi_ptr->upper_left;
+    vector base_vector = vector(geo_ptr->upper_left);
 
     // Get the area of effect for this light
     float area_of_effect = (1.0 - (dist_from_plane / light_dist)) * light_dist;
-    vector touch_vector = *pos - (lmi_ptr->normal * dist_from_plane);
+    vector touch_vector = *pos - (vector(geo_ptr->normal) * dist_from_plane);
 
     subvec = touch_vector - base_vector;
     float rdist = vm_DotProduct(&subvec, &facematrix.rvec);
     float udist = -vm_DotProduct(&subvec, &facematrix.uvec);
-    int x_add = 1 + ((area_of_effect + (lmi_ptr->xspacing / 2)) / lmi_ptr->xspacing);
-    int y_add = 1 + ((area_of_effect + (lmi_ptr->yspacing / 2)) / lmi_ptr->yspacing);
+    int x_add = 1 + ((area_of_effect + (geo_ptr->xspacing / 2)) / geo_ptr->xspacing);
+    int y_add = 1 + ((area_of_effect + (geo_ptr->yspacing / 2)) / geo_ptr->yspacing);
 
     // Get the rectangle of the lightmap that we want to light
-    int start_x = (rdist / lmi_ptr->xspacing) - x_add;
-    int start_y = (udist / lmi_ptr->yspacing) - y_add;
-    int end_x = (rdist / lmi_ptr->xspacing) + x_add + .5;
-    int end_y = (udist / lmi_ptr->yspacing) + y_add + .5;
+    int start_x = (rdist / geo_ptr->xspacing) - x_add;
+    int start_y = (udist / geo_ptr->yspacing) - y_add;
+    int end_x = (rdist / geo_ptr->xspacing) + x_add + .5;
+    int end_y = (udist / geo_ptr->yspacing) + y_add + .5;
 
     if (end_x < 0 || end_y < 0 || start_x >= (xres) || start_y >= (yres))
       continue;
@@ -1268,20 +1359,20 @@ void ApplyLightingToRooms(vector *pos, int roomnum, float light_dist, float red_
 
     vector element_vec;
 
-    base_vector -= (start_y * (facematrix.uvec * lmi_ptr->yspacing));
-    base_vector += (start_x * (facematrix.rvec * lmi_ptr->xspacing));
+    base_vector -= (start_y * (facematrix.uvec * geo_ptr->yspacing));
+    base_vector += (start_x * (facematrix.rvec * geo_ptr->xspacing));
 
-    base_vector -= ((facematrix.uvec / 2) * lmi_ptr->yspacing);
-    base_vector += ((facematrix.rvec / 2) * lmi_ptr->xspacing);
+    base_vector -= ((facematrix.uvec / 2) * geo_ptr->yspacing);
+    base_vector += ((facematrix.rvec / 2) * geo_ptr->xspacing);
 
     // Go through and change each element of this lightmap
     // SLOW!
 
     int texel_num = ((start_y + lmi_ptr->y1) * lmw) + start_x + lmi_ptr->x1;
-    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * lmi_ptr->yspacing), texel_num += lmw) {
+    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * geo_ptr->yspacing), texel_num += lmw) {
       element_vec = base_vector;
 
-      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * lmi_ptr->xspacing)) {
+      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * geo_ptr->xspacing)) {
         int lightmap_texel_num = texel_num + x;
 
         uint16_t lightmap_texel = dest_data[lightmap_texel_num];
@@ -1356,7 +1447,7 @@ void BlendAllLightingEdges() {
   for (int i = 0; i < Num_edges_to_blend; i++) {
     if (LightmapInfo[Edges_to_blend[i]].used < 1)
       continue; // this face was killed last frame.  This can happen with objects
-    BlendLightingEdges(&LightmapInfo[Edges_to_blend[i]]);
+    BlendLightingEdges(&LightmapInfo[Edges_to_blend[i]], Edges_to_blend[i]);
   }
 }
 
@@ -1630,11 +1721,11 @@ int GetSpecularLightmapForFace (vector *pos,room *rp,face *fp)
         lightmap_info *lmi_ptr=&LightmapInfo[fp->lmi_handle];
 
         matrix facematrix;
-        vector fvec=-lmi_ptr->normal;
+        vector fvec=-vector(geo_ptr->normal);
         vm_VectorToMatrix(&facematrix,&fvec,NULL,NULL);
 
         // Get upper left vector of face
-        vector base_vector=lmi_ptr->upper_left;
+        vector base_vector=vector(geo_ptr->upper_left);
 
         int square_res=GameLightmaps[lmi_ptr->lm_handle].square_res;
 
@@ -1644,8 +1735,8 @@ int GetSpecularLightmapForFace (vector *pos,room *rp,face *fp)
         //square_res*=2;
         //xres*=2;
         //yres*=2;
-        float xspacing=(float)lmi_ptr->xspacing;
-        float yspacing=(float)lmi_ptr->yspacing;
+        float xspacing=(float)geo_ptr->xspacing;
+        float yspacing=(float)geo_ptr->yspacing;
 
         int cl=GetLightmapClass (square_res);
         int lm_handle;
@@ -1787,11 +1878,11 @@ int GetSpecularLightmapForFace (vector *pos,room *rp,face *fp)
         vector center=SpecialFaces[fp->special_handle].center;
 
         matrix facematrix;
-        vector fvec=-lmi_ptr->normal;
+        vector fvec=-vector(geo_ptr->normal);
         vm_VectorToMatrix(&facematrix,&fvec,NULL,NULL);
 
         // Get upper left vector of face
-        vector base_vector=lmi_ptr->upper_left;
+        vector base_vector=vector(geo_ptr->upper_left);
 
         int start_x=fp->x1;
         int start_y=fp->y1;
@@ -1874,12 +1965,12 @@ int GetSpecularLightmapForFace (vector *pos,room *rp,face *fp)
         // Move to offset
         vector element_vec;
 
-        base_vector.y-=(start_y*lmi_ptr->yspacing);
-        base_vector.x+=(start_x*lmi_ptr->xspacing);
+        base_vector.y-=(start_y*geo_ptr->yspacing);
+        base_vector.x+=(start_x*geo_ptr->xspacing);
 
         // Move to center of texel
-        base_vector.y-=(lmi_ptr->yspacing/2);
-        base_vector.x+=(lmi_ptr->xspacing/2);
+        base_vector.y-=(geo_ptr->yspacing/2);
+        base_vector.x+=(geo_ptr->xspacing/2);
 
         // Choose material
         int material_type=0;
@@ -1895,11 +1986,11 @@ int GetSpecularLightmapForFace (vector *pos,room *rp,face *fp)
         int texel_num=start_y*xres+start_x;
         int num=SpecialFaces[fp->special_handle].num;
 
-        for (int y=0;y<height;y++,base_vector.y-=lmi_ptr->yspacing,texel_num+=xres)
+        for (int y=0;y<height;y++,base_vector.y-=geo_ptr->yspacing,texel_num+=xres)
         {
                 element_vec=base_vector;
 
-                for (int x=0;x<width;x++,element_vec.x+=lmi_ptr->xspacing)
+                for (int x=0;x<width;x++,element_vec.x+=geo_ptr->xspacing)
                 {
                         int lightmap_texel_num=texel_num+x;
 
@@ -2057,11 +2148,16 @@ void DestroyLight(int roomnum, int facenum) {
     int yres = lmi_h(fp->lmi_handle);
 
     lightmap_info *lmi_ptr = &LightmapInfo[fp->lmi_handle];
+#ifdef __DREAMCAST__
+    const lightmap_geometry geometry = GetLightmapGeometry(rp, fp), *geo_ptr = &geometry;
+#else
+    const lightmap_info *geo_ptr = lmi_ptr;
+#endif
 
     int lmw = lm_w(lmi_ptr->lm_handle);
 
-    vector subvec = center - lmi_ptr->upper_left;
-    float dist_from_plane = vm_DotProduct(&subvec, &lmi_ptr->normal);
+    vector subvec = center - vector(geo_ptr->upper_left);
+    float dist_from_plane = vm_Dot3Product(subvec, vector(geo_ptr->normal));
 
     // Check for backfaces
     if (dist_from_plane < 0)
@@ -2074,27 +2170,30 @@ void DestroyLight(int roomnum, int facenum) {
 
     // Compute face matrix
     matrix facematrix;
-    vector fvec = -lmi_ptr->normal;
+    vector fvec = -vector(geo_ptr->normal);
     vm_VectorToMatrix(&facematrix, &fvec, nullptr, nullptr);
+#ifdef __DREAMCAST__
+    facematrix = geometry.facematrix;
+#endif
 
     // Get upper left vector of face
-    vector base_vector = lmi_ptr->upper_left;
+    vector base_vector = vector(geo_ptr->upper_left);
 
     // Get the area of effect for this light
     float area_of_effect = (1.0 - (dist_from_plane / sphere_dist)) * sphere_dist;
-    vector touch_vector = center - (lmi_ptr->normal * dist_from_plane);
+    vector touch_vector = center - (vector(geo_ptr->normal) * dist_from_plane);
 
     subvec = touch_vector - base_vector;
     float rdist = vm_DotProduct(&subvec, &facematrix.rvec);
     float udist = -vm_DotProduct(&subvec, &facematrix.uvec);
-    int x_add = 1 + ((area_of_effect + (lmi_ptr->xspacing / 2)) / lmi_ptr->xspacing);
-    int y_add = 1 + ((area_of_effect + (lmi_ptr->yspacing / 2)) / lmi_ptr->yspacing);
+    int x_add = 1 + ((area_of_effect + (geo_ptr->xspacing / 2)) / geo_ptr->xspacing);
+    int y_add = 1 + ((area_of_effect + (geo_ptr->yspacing / 2)) / geo_ptr->yspacing);
 
     // Get the rectangle of the lightmap that we want to light
-    int start_x = (rdist / lmi_ptr->xspacing) - x_add;
-    int start_y = (udist / lmi_ptr->yspacing) - y_add;
-    int end_x = (rdist / lmi_ptr->xspacing) + x_add + .5;
-    int end_y = (udist / lmi_ptr->yspacing) + y_add + .5;
+    int start_x = (rdist / geo_ptr->xspacing) - x_add;
+    int start_y = (udist / geo_ptr->yspacing) - y_add;
+    int end_x = (rdist / geo_ptr->xspacing) + x_add + .5;
+    int end_y = (udist / geo_ptr->yspacing) + y_add + .5;
 
     if (end_x < 0 || end_y < 0 || start_x >= (xres) || start_y >= (yres))
       continue;
@@ -2158,20 +2257,20 @@ void DestroyLight(int roomnum, int facenum) {
 
     vector element_vec;
 
-    base_vector -= (start_y * (facematrix.uvec * lmi_ptr->yspacing));
-    base_vector += (start_x * (facematrix.rvec * lmi_ptr->xspacing));
+    base_vector -= (start_y * (facematrix.uvec * geo_ptr->yspacing));
+    base_vector += (start_x * (facematrix.rvec * geo_ptr->xspacing));
 
-    base_vector -= ((facematrix.uvec / 2) * lmi_ptr->yspacing);
-    base_vector += ((facematrix.rvec / 2) * lmi_ptr->xspacing);
+    base_vector -= ((facematrix.uvec / 2) * geo_ptr->yspacing);
+    base_vector += ((facematrix.rvec / 2) * geo_ptr->xspacing);
 
     // Go through and change each element of this lightmap
     // SLOW!
 
     int texel_num = ((start_y + lmi_ptr->y1) * lmw) + start_x + lmi_ptr->x1;
-    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * lmi_ptr->yspacing), texel_num += lmw) {
+    for (int y = 0; y < height; y++, base_vector -= (facematrix.uvec * geo_ptr->yspacing), texel_num += lmw) {
       element_vec = base_vector;
 
-      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * lmi_ptr->xspacing)) {
+      for (int x = 0; x < width; x++, element_vec += (facematrix.rvec * geo_ptr->xspacing)) {
         int lightmap_texel_num = texel_num + x;
 
         uint16_t lightmap_texel = dest_data[lightmap_texel_num];
@@ -2204,7 +2303,7 @@ void DestroyLight(int roomnum, int facenum) {
       }
     }
 
-    BlendLightingEdges(lmi_ptr);
+    BlendLightingEdges(lmi_ptr, fp->lmi_handle);
   }
 
   for (i = 0; i < num_spoken_for; i++) {

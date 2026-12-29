@@ -17,633 +17,250 @@
 
 /* 16 bit decoding routines */
 
-#include <cstdio>
+#include <cstdint>
 #include <cstring>
 
 #include "decoders.h"
 
-static unsigned short *backBuf1, *backBuf2;
-static int lookup_initialized;
+namespace {
 
-static void dispatchDecoder16(unsigned short **pFrame, unsigned char codeType, unsigned char **pData,
-                              unsigned char **pOffData, int *pDataRemain, int *curXb, int *curYb);
-static void genLoopkupTable(void);
+// The data isn't always aligned
+inline uint16_t Read16(const uint8_t *p) { return p[0] | p[1] << 8; }
+
+inline void ReadColors(const uint8_t *&data, uint16_t *colors, int count) {
+  for (int i = 0; i < count; i++, data += 2)
+    colors[i] = Read16(data);
+}
+
+constexpr uint16_t FLAG = 0x8000; // on some colors, which says how the block is divided
+
+void CopyBlock(uint16_t *dest, const uint16_t *src, int stride) {
+  // The size being constant, this doesn't become a call
+  for (int y = 0; y < 8; y++, dest += stride, src += stride) {
+    if ((reinterpret_cast<uintptr_t>(src) & 3) == 0) {
+      memcpy(__builtin_assume_aligned(dest, 4), __builtin_assume_aligned(src, 4), 16);
+    } else {
+      for (int x = 0; x < 8; x++)
+        dest[x] = src[x];
+    }
+  }
+}
+
+// One bit for each pixel
+inline void Row2(uint16_t *dest, uint32_t bits, const uint16_t *colors, int count) {
+  for (int x = 0; x < count; x++, bits >>= 1)
+    dest[x] = colors[bits & 1];
+}
+
+// Two bits for each pixel
+inline void Row4(uint16_t *dest, uint32_t bits, const uint16_t *colors, int count) {
+  for (int x = 0; x < count; x++, bits >>= 2)
+    dest[x] = colors[bits & 3];
+}
+
+// 4x4 pixels
+inline void Quadrant2(uint16_t *dest, const uint8_t *&data, const uint16_t *colors, int stride) {
+  uint32_t bits = Read16(data);
+  data += 2;
+  for (int y = 0; y < 4; y++, dest += stride, bits >>= 4)
+    Row2(dest, bits, colors, 4);
+}
+
+inline void Quadrant4(uint16_t *dest, const uint8_t *&data, const uint16_t *colors, int stride) {
+  for (int y = 0; y < 4; y++, dest += stride)
+    Row4(dest, *data++, colors, 4);
+}
+
+// The quadrants of a block are stored in columns
+inline uint16_t *QuadrantStart(uint16_t *dest, int i, int stride) {
+  return dest + (i & 2) * 2 + (i & 1) * 4 * stride;
+}
+
+void Decode2Colors(uint16_t *dest, const uint8_t *&data, int stride) {
+  uint16_t c[2];
+  ReadColors(data, c, 2);
+  if (!(c[0] & FLAG)) {
+    for (int y = 0; y < 8; y++, dest += stride)
+      Row2(dest, *data++, c, 8);
+    return;
+  }
+  // 2x2 pixels at a time
+  uint32_t bits = Read16(data);
+  data += 2;
+  for (int y = 0; y < 4; y++, dest += 2 * stride) {
+    for (int x = 0; x < 8; x += 2, bits >>= 1)
+      dest[x] = dest[x + 1] = dest[x + stride] = dest[x + stride + 1] = c[bits & 1];
+  }
+}
+
+void DecodeSplit2Colors(uint16_t *dest, const uint8_t *&data, int stride) {
+  uint16_t c[2];
+  const bool halves = Read16(data) & FLAG;
+  if (halves && (Read16(data + 8) & FLAG)) { // top and bottom
+    for (int y = 0; y < 8; y++, dest += stride) {
+      if ((y & 3) == 0)
+        ReadColors(data, c, 2);
+      Row2(dest, *data++, c, 8);
+    }
+    return;
+  }
+  for (int i = 0; i < 4; i++) { // quadrants, or left and right
+    if (!halves || (i & 1) == 0)
+      ReadColors(data, c, 2);
+    Quadrant2(QuadrantStart(dest, i, stride), data, c, stride);
+  }
+}
+
+void Decode4Colors(uint16_t *dest, const uint8_t *&data, int stride) {
+  uint16_t c[4];
+  ReadColors(data, c, 4);
+  const bool wide = c[0] & FLAG, tall = c[2] & FLAG;
+  if (!wide && !tall) {
+    for (int y = 0; y < 8; y++, dest += stride, data += 2)
+      Row4(dest, Read16(data), c, 8);
+  } else if (!wide) { // 2x2 pixels at a time
+    for (int y = 0; y < 4; y++, dest += 2 * stride) {
+      uint32_t bits = *data++;
+      for (int x = 0; x < 8; x += 2, bits >>= 2)
+        dest[x] = dest[x + 1] = dest[x + stride] = dest[x + stride + 1] = c[bits & 3];
+    }
+  } else if (!tall) { // 2x1
+    for (int y = 0; y < 8; y++, dest += stride) {
+      uint32_t bits = *data++;
+      for (int x = 0; x < 8; x += 2, bits >>= 2)
+        dest[x] = dest[x + 1] = c[bits & 3];
+    }
+  } else { // 1x2
+    for (int y = 0; y < 4; y++, dest += 2 * stride, data += 2) {
+      const uint32_t bits = Read16(data);
+      Row4(dest, bits, c, 8);
+      Row4(dest + stride, bits, c, 8);
+    }
+  }
+}
+
+void DecodeSplit4Colors(uint16_t *dest, const uint8_t *&data, int stride) {
+  uint16_t c[4];
+  const bool halves = Read16(data) & FLAG;
+  if (halves && (Read16(data + 16) & FLAG)) { // top and bottom
+    for (int y = 0; y < 8; y++, dest += stride, data += 2) {
+      if ((y & 3) == 0)
+        ReadColors(data, c, 4);
+      Row4(dest, Read16(data), c, 8);
+    }
+    return;
+  }
+  for (int i = 0; i < 4; i++) { // quadrants, or left and right
+    if (!halves || (i & 1) == 0)
+      ReadColors(data, c, 4);
+    Quadrant4(QuadrantStart(dest, i, stride), data, c, stride);
+  }
+}
+
+} // namespace
 
 void decodeFrame16(unsigned char *pFrame, unsigned char *pMap, int mapRemain, unsigned char *pData, int dataRemain) {
-  unsigned char *pOrig;
-  unsigned char *pOffData, *pEnd;
-  unsigned short offset;
-  unsigned short *FramePtr = (unsigned short *)pFrame;
-  int length;
-  int op;
-  int i, j;
-  int xb, yb;
-
-  if (!lookup_initialized) {
-    genLoopkupTable();
-  }
-
-  backBuf1 = (unsigned short *)g_vBackBuf1;
-  backBuf2 = (unsigned short *)g_vBackBuf2;
-
-  xb = g_width >> 3;
-  yb = g_height >> 3;
-
-  offset = pData[0] | (pData[1] << 8);
-
-  pOffData = pData + offset;
-  pEnd = pData + offset;
-
-  pData += 2;
-
-  pOrig = pData;
-  length = offset - 2; /*dataRemain-2;*/
-
-  for (j = 0; j < yb; j++) {
-    for (i = 0; i < xb / 2; i++) {
-      op = (*pMap) & 0xf;
-      dispatchDecoder16(&FramePtr, op, &pData, &pOffData, &dataRemain, &i, &j);
-
-      /*
-        if (FramePtr < backBuf1)
-        fprintf(stderr, "danger!  pointing out of bounds below after dispatch decoder: %d, %d (1) [%x]\n", i, j, (*pMap)
-        & 0xf); else if (FramePtr >= backBuf1 + g_width*g_height) fprintf(stderr, "danger!  pointing out of bounds above
-        after dispatch decoder: %d, %d (1) [%x]\n", i, j, (*pMap) & 0xf);
-      */
-
-      op = ((*pMap) >> 4) & 0xf;
-      dispatchDecoder16(&FramePtr, op, &pData, &pOffData, &dataRemain, &i, &j);
-
-      /*
-        if (FramePtr < backBuf1)
-        fprintf(stderr, "danger!  pointing out of bounds below after dispatch decoder: %d, %d (2) [%x]\n", i, j, (*pMap)
-        >> 4); else if (FramePtr >= backBuf1 + g_width*g_height) fprintf(stderr, "danger!  pointing out of bounds above
-        after dispatch decoder: %d, %d (2) [%x]\n", i, j, (*pMap) >> 4);
-      */
-
-      ++pMap;
-      --mapRemain;
-    }
-
-    FramePtr += 7 * g_width;
-  }
-
-  if ((length - (pData - pOrig)) != 0)
-    fprintf(stderr, "DEBUG: junk left over: %d,%d,%d\n", (int)(pData - pOrig), length, (int)(length - (pData - pOrig)));
-}
-
-static unsigned short GETPIXEL(unsigned char **buf, int off) {
-  unsigned short val = (*buf)[0 + off] | ((*buf)[1 + off] << 8);
-  return val;
-}
-
-static unsigned short GETPIXELI(unsigned char **buf, int off) {
-  unsigned short val = (*buf)[0 + off] | ((*buf)[1 + off] << 8);
-  (*buf) += 2;
-  return val;
-}
-
-static void relClose(int i, int *x, int *y) {
-  int ma, mi;
-
-  ma = i >> 4;
-  mi = i & 0xf;
-
-  *x = mi - 8;
-  *y = ma - 8;
-}
-
-static void relFar(int i, int sign, int *x, int *y) {
-  if (i < 56) {
-    *x = sign * (8 + (i % 7));
-    *y = sign * (i / 7);
-  } else {
-    *x = sign * (-14 + (i - 56) % 29);
-    *y = sign * (8 + (i - 56) / 29);
-  }
-}
-
-static int close_table[512];
-static int far_p_table[512];
-static int far_n_table[512];
-
-static void genLoopkupTable() {
-  int i;
-  int x, y;
-
-  for (i = 0; i < 256; i++) {
-    relClose(i, &x, &y);
-
-    close_table[i * 2 + 0] = x;
-    close_table[i * 2 + 1] = y;
-
-    relFar(i, 1, &x, &y);
-
-    far_p_table[i * 2 + 0] = x;
-    far_p_table[i * 2 + 1] = y;
-
-    relFar(i, -1, &x, &y);
-
-    far_n_table[i * 2 + 0] = x;
-    far_n_table[i * 2 + 1] = y;
-  }
-
-  lookup_initialized = 1;
-}
-
-static void copyFrame(unsigned short *pDest, unsigned short *pSrc) {
-  int i;
-
-  for (i = 0; i < 8; i++) {
-    memcpy(pDest, pSrc, 16);
-    pDest += g_width;
-    pSrc += g_width;
-  }
-}
-
-static void patternRow4Pixels(unsigned short *pFrame, unsigned char pat0, unsigned char pat1, unsigned short *p) {
-  unsigned short mask = 0x0003;
-  unsigned short shift = 0;
-  unsigned short pattern = (pat1 << 8) | pat0;
-
-  while (mask != 0) {
-    *pFrame++ = p[(mask & pattern) >> shift];
-    mask <<= 2;
-    shift += 2;
-  }
-}
-
-static void patternRow4Pixels2(unsigned short *pFrame, unsigned char pat0, unsigned short *p) {
-  unsigned char mask = 0x03;
-  unsigned char shift = 0;
-  unsigned short pel;
-  /* ORIGINAL VERSION IS BUGGY
-     int skip=1;
-
-     while (mask != 0)
-     {
-     pel = p[(mask & pat0) >> shift];
-     pFrame[0] = pel;
-     pFrame[2] = pel;
-     pFrame[g_width + 0] = pel;
-     pFrame[g_width + 2] = pel;
-     pFrame += skip;
-     skip = 4 - skip;
-     mask <<= 2;
-     shift += 2;
-     }
-  */
-  while (mask != 0) {
-    pel = p[(mask & pat0) >> shift];
-    pFrame[0] = pel;
-    pFrame[1] = pel;
-    pFrame[g_width + 0] = pel;
-    pFrame[g_width + 1] = pel;
-    pFrame += 2;
-    mask <<= 2;
-    shift += 2;
-  }
-}
-
-static void patternRow4Pixels2x1(unsigned short *pFrame, unsigned char pat, unsigned short *p) {
-  unsigned char mask = 0x03;
-  unsigned char shift = 0;
-  unsigned short pel;
-
-  while (mask != 0) {
-    pel = p[(mask & pat) >> shift];
-    pFrame[0] = pel;
-    pFrame[1] = pel;
-    pFrame += 2;
-    mask <<= 2;
-    shift += 2;
-  }
-}
-
-static void patternQuadrant4Pixels(unsigned short *pFrame, unsigned char pat0, unsigned char pat1, unsigned char pat2,
-                                   unsigned char pat3, unsigned short *p) {
-  unsigned long mask = 0x00000003UL;
-  int shift = 0;
-  int i;
-  unsigned long pat = (pat3 << 24) | (pat2 << 16) | (pat1 << 8) | pat0;
-
-  for (i = 0; i < 16; i++) {
-    pFrame[i & 3] = p[(pat & mask) >> shift];
-
-    if ((i & 3) == 3)
-      pFrame += g_width;
-
-    mask <<= 2;
-    shift += 2;
-  }
-}
-
-static void patternRow2Pixels(unsigned short *pFrame, unsigned char pat, unsigned short *p) {
-  unsigned char mask = 0x01;
-
-  while (mask != 0) {
-    *pFrame++ = p[(mask & pat) ? 1 : 0];
-    mask <<= 1;
-  }
-}
-
-static void patternRow2Pixels2(unsigned short *pFrame, unsigned char pat, unsigned short *p) {
-  unsigned short pel;
-  unsigned char mask = 0x1;
-
-  /* ORIGINAL VERSION IS BUGGY
-     int skip=1;
-     while (mask != 0x10)
-     {
-     pel = p[(mask & pat) ? 1 : 0];
-     pFrame[0] = pel;
-     pFrame[2] = pel;
-     pFrame[g_width + 0] = pel;
-     pFrame[g_width + 2] = pel;
-     pFrame += skip;
-     skip = 4 - skip;
-     mask <<= 1;
-     }
-  */
-  while (mask != 0x10) {
-    pel = p[(mask & pat) ? 1 : 0];
-
-    pFrame[0] = pel;
-    pFrame[1] = pel;
-    pFrame[g_width + 0] = pel;
-    pFrame[g_width + 1] = pel;
-    pFrame += 2;
-
-    mask <<= 1;
-  }
-}
-
-static void patternQuadrant2Pixels(unsigned short *pFrame, unsigned char pat0, unsigned char pat1, unsigned short *p) {
-  unsigned short mask = 0x0001;
-  int i;
-  unsigned short pat = (pat1 << 8) | pat0;
-
-  for (i = 0; i < 16; i++) {
-    pFrame[i & 3] = p[(pat & mask) ? 1 : 0];
-
-    if ((i & 3) == 3)
-      pFrame += g_width;
-
-    mask <<= 1;
-  }
-}
-
-static void dispatchDecoder16(unsigned short **pFrame, unsigned char codeType, unsigned char **pData,
-                              unsigned char **pOffData, int *pDataRemain, int *curXb, int *curYb) {
-  unsigned short p[4];
-  unsigned char pat[16];
-  int i, j, k;
-  int x, y;
-  unsigned short *pDstBak;
-
-  pDstBak = *pFrame;
-
-  switch (codeType) {
-  case 0x0:
-    copyFrame(*pFrame, *pFrame + (backBuf2 - backBuf1));
-  case 0x1:
-    break;
-  case 0x2: /*
-                          relFar(*(*pOffData)++, 1, &x, &y);
-                    */
-
-    k = *(*pOffData)++;
-    x = far_p_table[k * 2 + 0];
-    y = far_p_table[k * 2 + 1];
-
-    copyFrame(*pFrame, *pFrame + x + y * g_width);
-    --*pDataRemain;
-    break;
-  case 0x3: /*
-                          relFar(*(*pOffData)++, -1, &x, &y);
-                    */
-
-    k = *(*pOffData)++;
-    x = far_n_table[k * 2 + 0];
-    y = far_n_table[k * 2 + 1];
-
-    copyFrame(*pFrame, *pFrame + x + y * g_width);
-    --*pDataRemain;
-    break;
-  case 0x4: /*
-                          relClose(*(*pOffData)++, &x, &y);
-                    */
-
-    k = *(*pOffData)++;
-    x = close_table[k * 2 + 0];
-    y = close_table[k * 2 + 1];
-
-    copyFrame(*pFrame, *pFrame + (backBuf2 - backBuf1) + x + y * g_width);
-    --*pDataRemain;
-    break;
-  case 0x5:
-    x = (char)*(*pData)++;
-    y = (char)*(*pData)++;
-    copyFrame(*pFrame, *pFrame + (backBuf2 - backBuf1) + x + y * g_width);
-    *pDataRemain -= 2;
-    break;
-  case 0x6:
-    fprintf(stderr, "STUB: encoding 6 not tested\n");
-    for (i = 0; i < 2; i++) {
-      *pFrame += 16;
-      if (++*curXb == (g_width >> 3)) {
-        *pFrame += 7 * g_width;
-        *curXb = 0;
-        if (++*curYb == (g_height >> 3))
-          return;
-      }
-    }
-    break;
-
-  case 0x7:
-    p[0] = GETPIXELI(pData, 0);
-    p[1] = GETPIXELI(pData, 0);
-
-    if (!((p[0] /*|p[1]*/) & 0x8000)) {
-      for (i = 0; i < 8; i++) {
-        patternRow2Pixels(*pFrame, *(*pData), p);
-        (*pData)++;
-
-        *pFrame += g_width;
-      }
-    } else {
-      for (i = 0; i < 2; i++) {
-        patternRow2Pixels2(*pFrame, *(*pData) & 0xf, p);
-        *pFrame += 2 * g_width;
-        patternRow2Pixels2(*pFrame, *(*pData) >> 4, p);
-        (*pData)++;
-
-        *pFrame += 2 * g_width;
-      }
-    }
-    break;
-
-  case 0x8:
-    p[0] = GETPIXEL(pData, 0);
-
-    if (!(p[0] & 0x8000)) {
-      for (i = 0; i < 4; i++) {
-        p[0] = GETPIXELI(pData, 0);
-        p[1] = GETPIXELI(pData, 0);
-
-        pat[0] = (*pData)[0];
-        pat[1] = (*pData)[1];
-        (*pData) += 2;
-
-        patternQuadrant2Pixels(*pFrame, pat[0], pat[1], p);
-
-        if (i & 1)
-          *pFrame -= (4 * g_width - 4);
+  const int stride = g_width;
+  auto *frame = reinterpret_cast<uint16_t *>(pFrame);
+  const auto *previous = static_cast<const uint16_t *>(g_vBackBuf2);
+  const int last_start = (g_height - 8) * stride + stride - 8; // of a block, within the frame
+
+  const uint8_t *data = pData + 2;
+  const uint8_t *offsets = pData + Read16(pData); // the movements which take one byte have their own list
+
+  auto copy_from = [=](uint16_t *dest, const uint16_t *from, int x, int y) {
+    const int start = (dest - frame) + x + y * stride;
+    if (start >= 0 && start <= last_start)
+      CopyBlock(dest, from + start, stride);
+  };
+
+  const int blocks_x = g_width / 8, blocks_y = g_height / 8;
+  int block = 0;
+  for (int by = 0; by < blocks_y; by++) {
+    uint16_t *dest = frame + by * 8 * stride;
+    for (int bx = 0; bx < blocks_x; bx++, block++, dest += 8) {
+      if (block / 2 >= mapRemain)
+        return;
+      const int op = (block & 1) ? pMap[block / 2] >> 4 : pMap[block / 2] & 0xF;
+      switch (op) {
+      case 0x0:
+        copy_from(dest, previous, 0, 0);
+        break;
+      case 0x2:
+      case 0x3: { // from a part of this frame which is done
+        const int i = *offsets++;
+        const int sign = op == 0x2 ? 1 : -1;
+        if (i < 56)
+          copy_from(dest, frame, sign * (8 + i % 7), sign * (i / 7));
         else
-          *pFrame += 4 * g_width;
+          copy_from(dest, frame, sign * (-14 + (i - 56) % 29), sign * (8 + (i - 56) / 29));
+        break;
       }
-
-    } else {
-      p[2] = GETPIXEL(pData, 8);
-
-      if (!(p[2] & 0x8000)) {
-        for (i = 0; i < 4; i++) {
-          if ((i & 1) == 0) {
-            p[0] = GETPIXELI(pData, 0);
-            p[1] = GETPIXELI(pData, 0);
+      case 0x4: {
+        const int i = *offsets++;
+        copy_from(dest, previous, (i & 0xF) - 8, (i >> 4) - 8);
+        break;
+      }
+      case 0x5: {
+        const int x = static_cast<int8_t>(data[0]), y = static_cast<int8_t>(data[1]);
+        data += 2;
+        copy_from(dest, previous, x, y);
+        break;
+      }
+      case 0x7:
+        Decode2Colors(dest, data, stride);
+        break;
+      case 0x8:
+        DecodeSplit2Colors(dest, data, stride);
+        break;
+      case 0x9:
+        Decode4Colors(dest, data, stride);
+        break;
+      case 0xA:
+        DecodeSplit4Colors(dest, data, stride);
+        break;
+      case 0xB: // every pixel
+        for (int y = 0; y < 8; y++)
+          ReadColors(data, dest + y * stride, 8);
+        break;
+      case 0xC: // 2x2 pixels at a time
+        for (int y = 0; y < 8; y += 2) {
+          uint16_t *row = dest + y * stride;
+          for (int x = 0; x < 8; x += 2, data += 2)
+            row[x] = row[x + 1] = row[x + stride] = row[x + stride + 1] = Read16(data);
+        }
+        break;
+      case 0xD: // 4x4
+        for (int y = 0; y < 8; y += 4, data += 4) {
+          const uint16_t left = Read16(data), right = Read16(data + 2);
+          for (int i = 0; i < 4; i++) {
+            uint16_t *row = dest + (y + i) * stride;
+            row[0] = row[1] = row[2] = row[3] = left;
+            row[4] = row[5] = row[6] = row[7] = right;
           }
-          pat[0] = *(*pData)++;
-          pat[1] = *(*pData)++;
-          patternQuadrant2Pixels(*pFrame, pat[0], pat[1], p);
-
-          if (i & 1)
-            *pFrame -= (4 * g_width - 4);
-          else
-            *pFrame += 4 * g_width;
         }
-      } else {
-        for (i = 0; i < 8; i++) {
-          if ((i & 3) == 0) {
-            p[0] = GETPIXELI(pData, 0);
-            p[1] = GETPIXELI(pData, 0);
-          }
-          patternRow2Pixels(*pFrame, *(*pData), p);
-          (*pData)++;
-
-          *pFrame += g_width;
+        break;
+      case 0xE: {
+        const uint16_t color = Read16(data);
+        data += 2;
+        for (int y = 0; y < 8; y++) {
+          for (int x = 0; x < 8; x++)
+            dest[y * stride + x] = color;
         }
+        break;
+      }
+      case 0xF: { // dithered
+        const uint16_t c[2] = {Read16(data), Read16(data + 2)};
+        data += 4;
+        for (int y = 0; y < 8; y++) {
+          for (int x = 0; x < 8; x++)
+            dest[y * stride + x] = c[(x + y) & 1];
+        }
+        break;
+      }
+      default: // 1 leaves the block as it was two frames ago. 6 doesn't seem to be used.
+        break;
       }
     }
-    break;
-
-  case 0x9:
-    p[0] = GETPIXELI(pData, 0);
-    p[1] = GETPIXELI(pData, 0);
-    p[2] = GETPIXELI(pData, 0);
-    p[3] = GETPIXELI(pData, 0);
-
-    *pDataRemain -= 8;
-
-    if (!(p[0] & 0x8000)) {
-      if (!(p[2] & 0x8000)) {
-
-        for (i = 0; i < 8; i++) {
-          pat[0] = (*pData)[0];
-          pat[1] = (*pData)[1];
-          (*pData) += 2;
-          patternRow4Pixels(*pFrame, pat[0], pat[1], p);
-          *pFrame += g_width;
-        }
-        *pDataRemain -= 16;
-
-      } else {
-        patternRow4Pixels2(*pFrame, (*pData)[0], p);
-        *pFrame += 2 * g_width;
-        patternRow4Pixels2(*pFrame, (*pData)[1], p);
-        *pFrame += 2 * g_width;
-        patternRow4Pixels2(*pFrame, (*pData)[2], p);
-        *pFrame += 2 * g_width;
-        patternRow4Pixels2(*pFrame, (*pData)[3], p);
-
-        (*pData) += 4;
-        *pDataRemain -= 4;
-      }
-    } else {
-      if (!(p[2] & 0x8000)) {
-        for (i = 0; i < 8; i++) {
-          pat[0] = (*pData)[0];
-          (*pData) += 1;
-          patternRow4Pixels2x1(*pFrame, pat[0], p);
-          *pFrame += g_width;
-        }
-        *pDataRemain -= 8;
-      } else {
-        for (i = 0; i < 4; i++) {
-          pat[0] = (*pData)[0];
-          pat[1] = (*pData)[1];
-
-          (*pData) += 2;
-
-          patternRow4Pixels(*pFrame, pat[0], pat[1], p);
-          *pFrame += g_width;
-          patternRow4Pixels(*pFrame, pat[0], pat[1], p);
-          *pFrame += g_width;
-        }
-        *pDataRemain -= 8;
-      }
-    }
-    break;
-
-  case 0xa:
-    p[0] = GETPIXEL(pData, 0);
-
-    if (!(p[0] & 0x8000)) {
-      for (i = 0; i < 4; i++) {
-        p[0] = GETPIXELI(pData, 0);
-        p[1] = GETPIXELI(pData, 0);
-        p[2] = GETPIXELI(pData, 0);
-        p[3] = GETPIXELI(pData, 0);
-        pat[0] = (*pData)[0];
-        pat[1] = (*pData)[1];
-        pat[2] = (*pData)[2];
-        pat[3] = (*pData)[3];
-
-        (*pData) += 4;
-
-        patternQuadrant4Pixels(*pFrame, pat[0], pat[1], pat[2], pat[3], p);
-
-        if (i & 1)
-          *pFrame -= (4 * g_width - 4);
-        else
-          *pFrame += 4 * g_width;
-      }
-    } else {
-      p[0] = GETPIXEL(pData, 16);
-
-      if (!(p[0] & 0x8000)) {
-        for (i = 0; i < 4; i++) {
-          if ((i & 1) == 0) {
-            p[0] = GETPIXELI(pData, 0);
-            p[1] = GETPIXELI(pData, 0);
-            p[2] = GETPIXELI(pData, 0);
-            p[3] = GETPIXELI(pData, 0);
-          }
-
-          pat[0] = (*pData)[0];
-          pat[1] = (*pData)[1];
-          pat[2] = (*pData)[2];
-          pat[3] = (*pData)[3];
-
-          (*pData) += 4;
-
-          patternQuadrant4Pixels(*pFrame, pat[0], pat[1], pat[2], pat[3], p);
-
-          if (i & 1)
-            *pFrame -= (4 * g_width - 4);
-          else
-            *pFrame += 4 * g_width;
-        }
-      } else {
-        for (i = 0; i < 8; i++) {
-          if ((i & 3) == 0) {
-            p[0] = GETPIXELI(pData, 0);
-            p[1] = GETPIXELI(pData, 0);
-            p[2] = GETPIXELI(pData, 0);
-            p[3] = GETPIXELI(pData, 0);
-          }
-
-          pat[0] = (*pData)[0];
-          pat[1] = (*pData)[1];
-          patternRow4Pixels(*pFrame, pat[0], pat[1], p);
-          *pFrame += g_width;
-
-          (*pData) += 2;
-        }
-      }
-    }
-    break;
-
-  case 0xb:
-    for (i = 0; i < 8; i++) {
-      memcpy(*pFrame, *pData, 16);
-      *pFrame += g_width;
-      *pData += 16;
-      *pDataRemain -= 16;
-    }
-    break;
-
-  case 0xc:
-    for (i = 0; i < 4; i++) {
-      p[0] = GETPIXEL(pData, 0);
-      p[1] = GETPIXEL(pData, 2);
-      p[2] = GETPIXEL(pData, 4);
-      p[3] = GETPIXEL(pData, 6);
-
-      for (j = 0; j < 2; j++) {
-        for (k = 0; k < 4; k++) {
-          (*pFrame)[j + 2 * k] = p[k];
-          (*pFrame)[g_width + j + 2 * k] = p[k];
-        }
-        *pFrame += g_width;
-      }
-      *pData += 8;
-      *pDataRemain -= 8;
-    }
-    break;
-
-  case 0xd:
-    for (i = 0; i < 2; i++) {
-      p[0] = GETPIXEL(pData, 0);
-      p[1] = GETPIXEL(pData, 2);
-
-      for (j = 0; j < 4; j++) {
-        for (k = 0; k < 4; k++) {
-          (*pFrame)[k * g_width + j] = p[0];
-          (*pFrame)[k * g_width + j + 4] = p[1];
-        }
-      }
-
-      *pFrame += 4 * g_width;
-
-      *pData += 4;
-      *pDataRemain -= 4;
-    }
-    break;
-
-  case 0xe:
-    p[0] = GETPIXEL(pData, 0);
-
-    for (i = 0; i < 8; i++) {
-      for (j = 0; j < 8; j++) {
-        (*pFrame)[j] = p[0];
-      }
-
-      *pFrame += g_width;
-    }
-
-    *pData += 2;
-    *pDataRemain -= 2;
-
-    break;
-
-  case 0xf:
-    p[0] = GETPIXEL(pData, 0);
-    p[1] = GETPIXEL(pData, 1);
-
-    for (i = 0; i < 8; i++) {
-      for (j = 0; j < 8; j++) {
-        (*pFrame)[j] = p[(i + j) & 1];
-      }
-      *pFrame += g_width;
-    }
-
-    *pData += 4;
-    *pDataRemain -= 4;
-    break;
-
-  default:
-    break;
   }
-
-  *pFrame = pDstBak + 8;
 }

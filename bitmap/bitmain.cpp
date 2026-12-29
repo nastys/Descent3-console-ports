@@ -298,7 +298,11 @@
  * $NoKeywords: $
  */
 
+#include <bitset>
+#include <string>
+#include <unordered_map>
 #include <algorithm>
+#include <bitset>
 #include <cstdlib>
 #include <cstring>
 #include <cctype>
@@ -320,8 +324,23 @@
 #define BM_FILETYPE_PCX 2
 #define BM_FILETYPE_IFF 3
 int Num_of_bitmaps = 0;
+#ifdef __DREAMCAST__
+paged_array<bms_bitmap, MAX_BITMAPS, 6, bm_InitUnused> GameBitmaps;
+#else
 bms_bitmap GameBitmaps[MAX_BITMAPS];
+#endif
 uint32_t Bitmap_memory_used = 0;
+
+// Which slots are used. Without it, each texture that is loaded would go through a table that uses a lot of memory.
+static std::bitset<MAX_BITMAPS> Bitmap_used;
+
+// Returns the first slot that isn't used, or MAX_BITMAPS
+static int FindFreeBitmap() {
+  int i = 0;
+  while (i < MAX_BITMAPS && Bitmap_used[i])
+    i++;
+  return i;
+}
 uint8_t Bitmaps_initted = 0;
 /* modify these lines to establish data type */
 typedef bms_bitmap *bm_T;      /* type of item to be stored */
@@ -438,11 +457,15 @@ bm_Node *bm_findNode(bm_T data) {
 }
 //	simply frees up a bitmap
 void bm_FreeBitmapMain(int handle);
+#ifdef __DREAMCAST__
+static void ForgetPixelSource(int handle);
+#endif
 // Sets all the bitmaps to unused
 void bm_InitBitmaps() {
   int i, ret;
   bm_InitHashTable();
   Bitmaps_initted = 1;
+  Bitmap_used.reset();
   for (i = 0; i < MAX_BITMAPS; i++) {
     GameBitmaps[i].used = 0;
     GameBitmaps[i].data16 = nullptr;
@@ -517,22 +540,21 @@ int bm_AllocBitmap(int w, int h, int add_mem) {
     return -1;
   }
 
-  for (i = 0; i < MAX_BITMAPS; i++) {
-    if (GameBitmaps[i].used == 0) {
-      n = i;
-      break;
-    }
-  }
+  i = n = FindFreeBitmap();
   // If we can't find a free slot in which to alloc, bail out
   if (i == MAX_BITMAPS) {
     LOG_ERROR << "ERROR! Couldn't find a free bitmap to alloc!";
     Int3();
     return -1;
   }
+#ifdef __DREAMCAST__
+  GameBitmaps.Reserve(n);
+#endif
   memset(&GameBitmaps[n], 0, sizeof(bms_bitmap));
   int ret = bm_AllocateMemoryForIndex(n, w, h, add_mem);
   if (ret >= 0) {
     GameBitmaps[n].used = 1;
+    Bitmap_used[n] = true;
     GameBitmaps[n].cache_slot = -1;
   }
   return ret;
@@ -546,12 +568,7 @@ int bm_AllocNoMemBitmap(int w, int h) {
     return -1;
   }
 
-  for (i = 0; i < MAX_BITMAPS; i++) {
-    if (GameBitmaps[i].used == 0) {
-      n = i;
-      break;
-    }
-  }
+  i = n = FindFreeBitmap();
   // If we can't find a free slot in which to alloc, bail out
   if (i == MAX_BITMAPS) {
     LOG_ERROR << "Couldn't find a free bitmap to alloc!";
@@ -560,11 +577,15 @@ int bm_AllocNoMemBitmap(int w, int h) {
   }
   // If no go on the malloc, bail out with -1
 
+#ifdef __DREAMCAST__
+  GameBitmaps.Reserve(n);
+#endif
   memset(&GameBitmaps[n], 0, sizeof(bms_bitmap));
 
   GameBitmaps[n].width = w;
   GameBitmaps[n].height = h;
   GameBitmaps[n].used = 1;
+  Bitmap_used[n] = true;
   GameBitmaps[n].format = BITMAP_FORMAT_STANDARD;
   GameBitmaps[n].flags = BF_NOT_RESIDENT | BF_CHANGED | BF_BRAND_NEW;
   GameBitmaps[n].cache_slot = -1;
@@ -580,7 +601,7 @@ int bm_FindBitmapName(const char *name) {
   bm_Node *fnode = bm_findNode(&fbmp);
   if (fnode) {
     // mprintf(0,"Hash table found bitmap %d\n",fnode->data - GameBitmaps);
-    return fnode->data - GameBitmaps;
+    return TableIndex(GameBitmaps, fnode->data);
   } else
     return -1;
 }
@@ -619,11 +640,15 @@ void bm_FreeBitmapData(int handle) {
 }
 //	simply frees up a bitmap
 void bm_FreeBitmapMain(int handle) {
+#ifdef __DREAMCAST__
+  ForgetPixelSource(handle);
+#endif
   bm_deleteNode(&GameBitmaps[handle]);
   bm_FreeBitmapData(handle);
   GameBitmaps[handle].data16 = nullptr;
   GameBitmaps[handle].cache_slot = -1;
   GameBitmaps[handle].used = 0;
+  Bitmap_used[handle] = false;
   Num_of_bitmaps--;
 }
 // Returns -1 if this name is not already in use, else index of bitmap that is using name
@@ -735,6 +760,7 @@ int bm_AllocLoadFileBitmap(const char *fname, int mipped, int format) {
     GameBitmaps[n].used = 1;
     bm_FreeBitmap(n);
     GameBitmaps[n].used = old_used + 1;
+    Bitmap_used[n] = true;
 
     overlay = 1;
   }
@@ -758,6 +784,9 @@ int bm_AllocLoadFileBitmap(const char *fname, int mipped, int format) {
   // rewind the file and read as a TGA
 
   int filetype = bm_GetFileType(infile, filename);
+#ifdef __DREAMCAST__
+  const bool from_library = infile->lib_offset != 0;
+#endif
 
   switch (filetype) {
   case BM_FILETYPE_IFF:
@@ -849,6 +878,16 @@ int bm_AllocLoadFileBitmap(const char *fname, int mipped, int format) {
   }
 
   strcpy(GameBitmaps[n].name, name);
+#ifdef __DREAMCAST__
+  if (from_library && filetype == BM_FILETYPE_TGA)
+    bm_SetPixelSource(n, filename, 0, mipped, format);
+  // Most are loaded long before they are drawn, so they will be read again then. The last one stays, as it's often used
+  // at once.
+  static int last_loaded = -1;
+  if (last_loaded >= 0 && last_loaded != n && GameBitmaps[last_loaded].used)
+    bm_DropPixels(last_loaded);
+  last_loaded = n;
+#endif
 
   // Insert into the hash table!
   bm_insertNode(&GameBitmaps[n]);
@@ -1059,9 +1098,136 @@ int bm_SaveBitmap(CFILE *fp, int handle) {
   return 1;
 }
 // Makes sure a bitmap is in memory...if not it attempts to page it in
+#ifdef __DREAMCAST__
+// Which bitmaps have pixels that are the same as in their file
+static std::bitset<MAX_BITMAPS> Pixels_from_file;
+
+struct pixel_source {
+  std::string file;
+  int offset;
+  int mipped;
+  int format;
+};
+static std::unordered_map<int, pixel_source> Pixel_sources;
+
+void bm_SetPixelSource(int handle, const char *file, int offset, int mipped, int format) {
+  Pixel_sources[handle] = {file, offset, mipped, format};
+  Pixels_from_file[handle] = true;
+}
+
+bool bm_GetFileSource(int handle, bm_file_source *source) {
+  const bms_bitmap &bm = GameBitmaps[handle];
+  const bool unread = bm.flags & BF_NOT_RESIDENT;
+  if (!bm.used || (!unread && !Pixels_from_file[handle]))
+    return false;
+  *source = {bm.name, 0, (bm.flags & BF_WANTS_MIP) != 0, (bm.flags & BF_WANTS_4444) != 0, !unread};
+  const auto found = Pixel_sources.find(handle);
+  if (found != Pixel_sources.end()) {
+    source->file = found->second.file.c_str();
+    source->offset = found->second.offset;
+  }
+  return true;
+}
+
+void bm_SetAsRead(int handle, int w, int h, int format, bool mipped) {
+  bms_bitmap &bm = GameBitmaps[handle];
+  if (!(bm.flags & BF_NOT_RESIDENT))
+    return;
+  bm.width = w;
+  bm.height = h;
+  bm.format = format;
+  bm.flags &= ~BF_NOT_RESIDENT;
+  bm.flags |= BF_CHANGED | BF_BRAND_NEW;
+  if (mipped) {
+    bm.flags |= BF_MIPMAPPED;
+    bm.mip_levels = bm_miplevels(handle);
+  }
+  Pixels_from_file[handle] = true; // GetData() reads them if something needs them
+}
+
+static std::bitset<MAX_BITMAPS> Kept_in_video_memory;
+static std::bitset<MAX_BITMAPS> Allocated_later;
+bool (*bm_RestorePixels)(int handle) = nullptr;
+void (*bm_MoveToVideoMemory)(int handle) = nullptr;
+
+void bm_KeepInVideoMemory(int handle) { Kept_in_video_memory[handle] = true; }
+bool bm_IsKeptInVideoMemory(int handle) { return Kept_in_video_memory[handle]; }
+
+int bm_AllocLateBitmap(int w, int h) {
+  int n = bm_AllocNoMemBitmap(w, h);
+  if (n >= 0) {
+    GameBitmaps[n].flags &= ~BF_NOT_RESIDENT;
+    GameBitmaps[n].mip_levels = NUM_MIP_LEVELS;
+    Allocated_later[n] = true;
+  }
+  return n;
+}
+
+static void ForgetPixelSource(int handle) {
+  Kept_in_video_memory[handle] = false;
+  Allocated_later[handle] = false;
+  Pixels_from_file[handle] = false;
+  Pixel_sources.erase(handle);
+}
+
+// Reads the pixels of a bitmap that was given a source
+static bool ReadFromPixelSource(int handle, const pixel_source &source) {
+  CFILE *infile = cfopen(source.file.c_str(), "rb");
+  if (!infile)
+    return false;
+  cfseek(infile, source.offset, SEEK_SET);
+  int n = bm_AllocLoadBitmap(infile, source.mipped, source.format);
+  cfclose(infile);
+  if (n < 0)
+    return false;
+
+  bms_bitmap &bm = GameBitmaps[handle];
+  if (bm_w(n, 0) != bm.width || bm_h(n, 0) != bm.height) {
+    const int scaled = bm_AllocBitmap(bm.width, bm.height, source.mipped * ((bm.width * bm.height * 2) / 3));
+    if (scaled < 0) {
+      bm_FreeBitmap(n);
+      return false;
+    }
+    if (source.mipped)
+      GameBitmaps[scaled].flags |= BF_MIPMAPPED;
+    GameBitmaps[scaled].format = GameBitmaps[n].format;
+    bm_ScaleBitmapToBitmap(scaled, n);
+    bm_FreeBitmap(n);
+    n = scaled;
+  }
+  bm.data16 = GameBitmaps[n].data16;
+  GameBitmaps[n].data16 = nullptr;
+  bm_FreeBitmap(n);
+  bm.flags |= BF_CHANGED | BF_BRAND_NEW;
+  return true;
+}
+
+void bm_DropPixels(int handle) {
+  bms_bitmap &bm = GameBitmaps[handle];
+  if (!bm.data16 || (bm.flags & BF_NOT_RESIDENT))
+    return;
+  if (!Pixels_from_file[handle] && !(Kept_in_video_memory[handle] && !(bm.flags & (BF_CHANGED | BF_BRAND_NEW))))
+    return;
+  int size = bm.width * bm.height * 2;
+  if (bm.flags & BF_MIPMAPPED)
+    size += size / 3;
+  Bitmap_memory_used -= size;
+  mem_free(bm.data16);
+  bm.data16 = nullptr;
+}
+#endif
+
 int bm_MakeBitmapResident(int handle) {
   if (GameBitmaps[handle].flags & BF_NOT_RESIDENT) {
+#ifdef __DREAMCAST__
+    char name[BITMAP_NAME_LEN];
+    strcpy(name, GameBitmaps[handle].name);
+    const bool paged_in = bm_page_in_file(handle) > 0;
+    Pixels_from_file[handle] = paged_in && stricmp(name, GameBitmaps[handle].name) == 0;
+    if (paged_in)
+#else
     if (bm_page_in_file(handle) > 0) // DAJ -1FIX
+#endif
     {
       GameBitmaps[handle].flags &= ~BF_NOT_RESIDENT;
       GameBitmaps[handle].flags |= BF_CHANGED | BF_BRAND_NEW;
@@ -1174,7 +1340,22 @@ int bm_mipped(int handle) {
   return 0;
 }
 // returns a bitmaps data (based on given miplevel), else NULL if something is wrong
+#ifdef __DREAMCAST__
+static uint16_t *GetData(int handle, int miplevel);
+
+const uint16_t *bm_ReadOnlyData(int handle, int miplevel) { return GetData(handle, miplevel); }
+
 uint16_t *bm_data(int handle, int miplevel) {
+  uint16_t *data = GetData(handle, miplevel);
+  if (data)
+    Pixels_from_file[handle] = false; // the caller may change them
+  return data;
+}
+
+static uint16_t *GetData(int handle, int miplevel) {
+#else
+uint16_t *bm_data(int handle, int miplevel) {
+#endif
   uint16_t *d;
   int i;
   if (!GameBitmaps[handle].used) {
@@ -1187,6 +1368,31 @@ uint16_t *bm_data(int handle, int miplevel) {
     if (!bm_MakeBitmapResident(handle))
       return nullptr;
 
+#ifdef __DREAMCAST__
+  if (!GameBitmaps[handle].data16 && Allocated_later[handle]) {
+    const int size = GameBitmaps[handle].width * GameBitmaps[handle].height * 2;
+    GameBitmaps[handle].data16 = (uint16_t *)mem_malloc(size);
+    if (!GameBitmaps[handle].data16)
+      return nullptr;
+    memset(GameBitmaps[handle].data16, 0, size);
+    Bitmap_memory_used += size;
+  }
+  if (!GameBitmaps[handle].data16 && Kept_in_video_memory[handle] && bm_RestorePixels)
+    bm_RestorePixels(handle);
+  if (!GameBitmaps[handle].data16 && Pixels_from_file[handle]) {
+    const auto source = Pixel_sources.find(handle);
+    if (source != Pixel_sources.end()) {
+      if (!ReadFromPixelSource(handle, source->second)) {
+        LOG_ERROR.printf("Error reading bitmap %s again!", GameBitmaps[handle].name);
+        return nullptr;
+      }
+      return GetData(handle, miplevel);
+    }
+    GameBitmaps[handle].flags |= BF_NOT_RESIDENT;
+    if (!bm_MakeBitmapResident(handle))
+      return nullptr;
+  }
+#endif
   d = GameBitmaps[handle].data16;
   for (i = 0; i < miplevel; i++) {
     d += (GameBitmaps[handle].width >> i) * (GameBitmaps[handle].height >> i);
@@ -1211,21 +1417,27 @@ void bm_GenerateMipMaps(int handle) {
     width /= 2;
     height /= 2;
 
+    // Looking these up for each pixel is slow
+    uint16_t *const level_src = bm_data(handle, miplevel - 1);
+    const int src_w = bm_w(handle, miplevel - 1);
+    destdata = bm_data(handle, miplevel);
+    const int sw = bm_w(handle, miplevel);
+    const auto format = GameBitmaps[handle].format;
+
     for (int i = 0; i < height; i++) {
-      int adjheight = (i * jump) * bm_w(handle, miplevel - 1); // find our y offset
+      int adjheight = (i * jump) * src_w; // find our y offset
 
       for (int t = 0; t < width; t++) {
         int adjwidth = (t * jump); // find our x offset
-        uint16_t *srcptr = bm_data(handle, miplevel - 1);
-        srcptr += (adjheight + adjwidth);
+        uint16_t *srcptr = level_src + (adjheight + adjwidth);
 
         int rsum, gsum, bsum, asum;
         rsum = gsum = bsum = asum = 0;
         uint16_t destpix = 0;
-        if (GameBitmaps[handle].format == BITMAP_FORMAT_1555) {
+        if (format == BITMAP_FORMAT_1555) {
           for (int y = 0; y < 2; y++)
             for (int x = 0; x < 2; x++) {
-              uint16_t pix = srcptr[y * bm_w(handle, miplevel - 1) + x];
+              uint16_t pix = srcptr[y * src_w + x];
               int r = (pix >> 10) & 0x1f;
               int g = (pix >> 5) & 0x1f;
               int b = (pix & 0x1f);
@@ -1246,10 +1458,10 @@ void bm_GenerateMipMaps(int handle) {
 
           if (asum > 2)
             destpix = NEW_TRANSPARENT_COLOR;
-        } else if (GameBitmaps[handle].format == BITMAP_FORMAT_4444) {
+        } else if (format == BITMAP_FORMAT_4444) {
           for (int y = 0; y < 2; y++)
             for (int x = 0; x < 2; x++) {
-              uint16_t pix = srcptr[y * bm_w(handle, miplevel - 1) + x];
+              uint16_t pix = srcptr[y * src_w + x];
               int a = (pix >> 12) & 0x0f;
               int r = (pix >> 8) & 0x0f;
               int g = (pix >> 4) & 0x0f;
@@ -1269,8 +1481,6 @@ void bm_GenerateMipMaps(int handle) {
         } else {
           Int3();
         }
-        destdata = bm_data(handle, miplevel);
-        int sw = bm_w(handle, miplevel);
         destdata[(i * sw) + t] = destpix;
       }
     }
@@ -1283,7 +1493,7 @@ int bm_bpp(int handle) { return BPP_16; }
 // Not a particularly fast implementation
 void bm_ScaleBitmapToBitmap(int dest, int src) {
   uint16_t *dp = bm_data(dest, 0);
-  uint16_t *sp = bm_data(src, 0);
+  const uint16_t *sp = bm_ReadOnlyData(src, 0);
   ASSERT(GameBitmaps[dest].used && dp);
   ASSERT(GameBitmaps[src].used && sp);
   int smipped = bm_mipped(src);
@@ -1297,7 +1507,7 @@ void bm_ScaleBitmapToBitmap(int dest, int src) {
   int dw = bm_w(dest, 0);
   int dh = bm_h(dest, 0);
   int i, t;
-  uint16_t *sdata;
+  const uint16_t *sdata;
   uint16_t *ddata;
   if (sw == dw && sh == dh) {
     if (smipped)
@@ -1305,7 +1515,7 @@ void bm_ScaleBitmapToBitmap(int dest, int src) {
     else
       limit = 1;
     for (i = 0; i < limit; i++) {
-      sdata = (uint16_t *)bm_data(src, i);
+      sdata = bm_ReadOnlyData(src, i);
       ddata = (uint16_t *)bm_data(dest, i);
       dw = bm_w(dest, i);
       dh = bm_h(dest, i);
@@ -1323,7 +1533,7 @@ void bm_ScaleBitmapToBitmap(int dest, int src) {
     dw = bm_w(dest, m);
     dh = bm_h(dest, m);
 
-    sdata = (uint16_t *)bm_data(src, m);
+    sdata = bm_ReadOnlyData(src, m);
     ddata = (uint16_t *)bm_data(dest, m);
     // These are our interpolant variables
     float xstep = (float)sw / (float)dw;
@@ -1348,9 +1558,9 @@ int bm_rowsize(int handle, int miplevel) {
 }
 //	a function to determine if a pixel in a bitmap is transparent
 bool bm_pixel_transparent(int bm_handle, int x, int y) {
-  if ((bm_data(bm_handle, 0)) == nullptr)
+  if ((bm_ReadOnlyData(bm_handle, 0)) == nullptr)
     return 0; // only check 16bit stuff
-  uint16_t *data = bm_data(bm_handle, 0);
+  const uint16_t *data = bm_ReadOnlyData(bm_handle, 0);
   data = data + (bm_w(bm_handle, 0) * y) + x;
   if (GameBitmaps[bm_handle].format == BITMAP_FORMAT_4444) {
     int pix = *data;
@@ -1364,19 +1574,19 @@ bool bm_pixel_transparent(int bm_handle, int x, int y) {
 }
 //	a function to determine if a pixel in a bitmap is transparent
 uint16_t bm_pixel(int bm_handle, int x, int y) {
-  if ((bm_data(bm_handle, 0)) == nullptr)
+  if ((bm_ReadOnlyData(bm_handle, 0)) == nullptr)
     return 0; // only check 16bit stuff
-  uint16_t *data = bm_data(bm_handle, 0);
+  const uint16_t *data = bm_ReadOnlyData(bm_handle, 0);
   data = data + (bm_w(bm_handle, 0) * y) + x;
   return *data;
 }
 // Goes through the bitmap and sees if there is any transparency...if so, flag it!
 int bm_SetBitmapIfTransparent(int handle) {
-  if ((bm_data(handle, 0)) == nullptr)
+  if ((bm_ReadOnlyData(handle, 0)) == nullptr)
     return 0; // only check 16bit stuff
   int w = bm_w(handle, 0);
   int h = bm_h(handle, 0);
-  uint16_t *data = bm_data(handle, 0);
+  const uint16_t *data = bm_ReadOnlyData(handle, 0);
   if (GameBitmaps[handle].format == BITMAP_FORMAT_4444) {
     for (int i = 0; i < w * h; i++) {
       int pix = data[i] >> 12;
@@ -1445,14 +1655,19 @@ bool bm_CreateChunkedBitmap(int bm_handle, chunked_bitmap *chunk) {
   bm_array = (int *)mem_malloc(how_many_down * how_many_across * sizeof(int));
   ASSERT(bm_array);
   for (i = 0; i < how_many_down * how_many_across; i++) {
+#ifdef __DREAMCAST__
+    bm_array[i] = bm_AllocLateBitmap(iopt, iopt); // one at a time is in main memory
+    ASSERT(bm_array[i] > -1);
+#else
     bm_array[i] = bm_AllocBitmap(iopt, iopt, 0);
     ASSERT(bm_array[i] > -1);
     // Fill our new pieces with transparency
     bm_ClearBitmap(bm_array[i]);
+#endif
   }
   // Now go through our big bitmap and partition it into pieces
-  uint16_t *src_data = bm_data(bm_handle, 0);
-  uint16_t *sdata;
+  const uint16_t *src_data = bm_ReadOnlyData(bm_handle, 0);
+  const uint16_t *sdata;
   uint16_t *ddata;
   int shift;
   switch (iopt) {
@@ -1487,6 +1702,9 @@ bool bm_CreateChunkedBitmap(int bm_handle, chunked_bitmap *chunk) {
       // find the starting source x and y
       s_x = (windex << shift);
       s_y = (hindex << shift);
+#ifdef __DREAMCAST__
+      bm_ClearBitmap(bm_array[hindex * how_many_across + windex]);
+#endif
       // get the pointers pointing to the right spot
       ddata = bm_data(bm_array[hindex * how_many_across + windex], 0);
       sdata = &src_data[s_y * bw + s_x];
@@ -1498,6 +1716,11 @@ bool bm_CreateChunkedBitmap(int bm_handle, chunked_bitmap *chunk) {
         sdata += bw;
         ddata += iopt;
       } // end for d_y
+#ifdef __DREAMCAST__
+      bm_KeepInVideoMemory(bm_array[hindex * how_many_across + windex]);
+      if (bm_MoveToVideoMemory)
+        bm_MoveToVideoMemory(bm_array[hindex * how_many_across + windex]);
+#endif
     }   // end for windex
   }     // end for hindex
   // Sirrah, we're done!
@@ -1536,6 +1759,7 @@ void bm_ChangeSize(int handle, int new_w, int new_h) {
   GameBitmaps[handle].width = new_w;
   GameBitmaps[handle].height = new_h;
   GameBitmaps[n].used = 0;
+  Bitmap_used[n] = false;
   Num_of_bitmaps--;
 }
 // Returns the format of this bitmap

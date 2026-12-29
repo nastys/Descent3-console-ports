@@ -72,11 +72,13 @@ void g3_TransformTrans(float res[4][4], float t[4][4]) {
 }
 
 void g3_UpdateFullTransform() {
+#ifndef __DREAMCAST__ // which doesn't use it
   // ModelView -> projection
   g3_TransformMult(gTransformFull, gTransformModelView, gTransformProjection);
 
   // projection  -> ViewPort
   g3_TransformMult(gTransformFull, gTransformFull, gTransformViewPort);
+#endif
 }
 
 void g3_ForceTransformRefresh(void) { sUseTransformPassthru = -1; }
@@ -86,6 +88,12 @@ void g3_RefreshTransforms(bool usePassthru) {
     // we don't have to do anything because we are already setup for pass-thru
     return;
   }
+
+#ifdef __DREAMCAST__
+  // The renderer reads the matrices where they are, and the view only changes when a frame is started
+  if (sUseTransformPassthru == 0 && !usePassthru)
+    return;
+#endif
 
   if (usePassthru) {
     // setup OpenGL to use pass-thru

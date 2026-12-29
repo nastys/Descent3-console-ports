@@ -136,6 +136,7 @@
 
 #include "chrono_timer.h"
 #include "log.h"
+#include "mem.h"
 #include "multi.h"
 #include "multi_client.h"
 #include "game.h"
@@ -152,7 +153,7 @@
 float Last_weapons_load_update_time = 0;
 
 // Setup saved moves
-saved_move SavedMoves[MAX_SAVED_MOVES];
+VM_BSS saved_move SavedMoves[MAX_SAVED_MOVES];
 
 extern int Use_file_xfer;
 

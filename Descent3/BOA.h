@@ -123,8 +123,23 @@
 #define MAX_PATH_PORTALS 40
 #define MAX_BOA_TERRAIN_REGIONS 8
 
+#ifdef __DREAMCAST__
+extern float (*BOA_cost_array)[MAX_PATH_PORTALS]; // as many rooms as BOA_Array
+// Only as large as the level needs, as the full size is 333 KB
+class boa_table {
+  uint16_t *data = nullptr;
+  int size = 0;
+
+public:
+  uint16_t *operator[](int i) { return data + i * size; }
+  // Call when the number of rooms has changed. Clears the table.
+  void Resize(int new_size);
+};
+extern boa_table BOA_Array;
+#else
 extern float BOA_cost_array[MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS][MAX_PATH_PORTALS];
 extern uint16_t BOA_Array[MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS][MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS];
+#endif
 extern int BOA_mine_checksum;
 extern int BOA_AABB_checksum;
 extern int BOA_vis_checksum;
@@ -250,6 +265,10 @@ void MakeBOAVisTable(bool from_lighting = 0);
 
 // Computes the AABBs for the level
 void ComputeAABB(bool f_full);
+#ifdef __DREAMCAST__
+// Copies the extents of portal faces to the portals
+void StorePortalExtents();
+#endif
 
 bool BOA_ComputeMinDist(int start_room, int end_room, float max_check_dist, float *dist, int *num_blockages = nullptr);
 bool BOA_IsSoundAudible(int start_room, int end_room);

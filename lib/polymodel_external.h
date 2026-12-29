@@ -58,6 +58,11 @@
 
 #include <cstdint>
 
+#ifdef __DREAMCAST__
+#include "packed_normal.h"
+#include "packed_texture.h"
+#endif
+
 #include "grdefs.h"
 #include "manage_external.h"
 #include "robotfirestruct.h"
@@ -115,22 +120,71 @@ struct a_bank {
   bool f_uvec;
 };
 
+#ifdef __DREAMCAST__
+// From 0 to 1
+struct packed_fraction {
+  uint16_t value;
+  void operator=(float f) { value = static_cast<uint16_t>(std::clamp(std::lround(f * 65535), 0l, 65535l)); }
+  operator float() const { return value * (1.0f / 65535); }
+};
+
+// The directions of the axes are left out. See GetLightmapGeometry() in lighting.h.
+struct lightmap_object_face {
+  packed_fraction *u2, *v2;
+  uint16_t lmi_handle;
+  uint8_t num_verts;
+};
+#else
 struct lightmap_object_face {
   uint8_t num_verts;
   uint16_t lmi_handle;
   vector rvec, uvec;
   float *u2, *v2;
 };
+#endif
 
 struct lightmap_object {
   uint8_t num_models;
 
+#ifdef __DREAMCAST__
+  // One block of memory, starting with lightmap_faces. Most objects have none.
+  int16_t *num_faces;
+  lightmap_object_face **lightmap_faces;
+#else
   int16_t num_faces[MAX_SUBOBJECTS];
   lightmap_object_face *lightmap_faces[MAX_SUBOBJECTS];
+#endif
   uint8_t used;
 
 };
 
+#ifdef __DREAMCAST__
+// The texture coordinates of a face are in front of its list of vertices, last one first
+struct polyface_u {
+  int16_t *vertnums;
+  float operator[](int i) const { return reinterpret_cast<packed_uv *>(vertnums)[-1 - i].u; }
+};
+struct polyface_v {
+  int16_t *vertnums;
+  float operator[](int i) const { return reinterpret_cast<packed_uv *>(vertnums)[-1 - i].v; }
+};
+
+struct polyface {
+  union {
+    int16_t *vertnums;
+    polyface_u u;
+    polyface_v v;
+  };
+  ddgr_color color;
+  packed_normal normal;
+  int16_t texnum;
+  int8_t nverts;
+
+  void SetTexture(int i, float new_u, float new_v) {
+    reinterpret_cast<packed_uv *>(vertnums)[-1 - i].bits = PackTextureCoordinates(new_u, new_v);
+  }
+};
+#else
 struct polyface {
   int8_t nverts;
   int16_t *vertnums;
@@ -144,6 +198,7 @@ struct polyface {
 
   vector normal;
 };
+#endif
 
 // glow info
 struct glowinfo {
@@ -167,7 +222,11 @@ struct bsp_info {
   float rad;               // radius for each submodel
 
   vector *verts; // vertices for the submodel (NEWSTYLE)
+#ifdef __DREAMCAST__
+  packed_normal *vertnorms;
+#else
   vector *vertnorms;
+#endif
   float *alpha;
   polyface *faces; // faces for the submodel (NEWSTYLE)
   vector *face_min;
@@ -195,7 +254,11 @@ struct bsp_info {
   vector *keyframe_axis; // the axis of rotation for each keyframe
   int *keyframe_angles;  // The destination angles for each key frame
   vector *keyframe_pos;
+#ifdef __DREAMCAST__
+  packed_rotation *keyframe_matrix; // the combined rotations up to frame n
+#else
   matrix *keyframe_matrix; // the combined rotation matrices up to frame n
+#endif
   uint16_t *tick_pos_remap;  // For looking up keyframes fast
   uint16_t *tick_ang_remap;  // For looking up keyframes fast
   int *rot_start_time;
@@ -217,6 +280,29 @@ struct bsp_info {
 
   glowinfo *glow_info;
 };
+
+// The smallest box around a face of a submodel
+#ifdef __DREAMCAST__
+// Worked out when needed, as keeping them for every model takes 200 KB
+inline void GetFaceBounds(const bsp_info *sm, int facenum, vector *min, vector *max) {
+  const polyface &face = sm->faces[facenum];
+  *min = *max = sm->verts[face.vertnums[0]];
+  for (int i = 1; i < face.nverts; i++) {
+    vector &v = sm->verts[face.vertnums[i]];
+    for (int axis = 0; axis < 3; axis++) {
+      if (v[axis] < (*min)[axis])
+        (*min)[axis] = v[axis];
+      else if (v[axis] > (*max)[axis])
+        (*max)[axis] = v[axis];
+    }
+  }
+}
+#else
+inline void GetFaceBounds(const bsp_info *sm, int facenum, vector *min, vector *max) {
+  *min = sm->face_min[facenum];
+  *max = sm->face_max[facenum];
+}
+#endif
 
 #define PMF_LIGHTMAP_RES 1
 #define PMF_TIMED 2          // Uses new timed animation

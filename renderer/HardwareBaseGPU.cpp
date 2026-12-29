@@ -382,7 +382,9 @@ void rend_DrawSimpleBitmap(int bm_handle, int x, int y) {
 void rend_GetRenderState(rendering_state *rstate) { memcpy(rstate, &gpu_state, sizeof(rendering_state)); }
 
 // Preuploads a texture to the video card
+#ifndef __DREAMCAST__
 void rend_PreUploadTextureToCard(int handle, int map_type) {}
+#endif
 
 // Frees an uploaded texture from the video card
 void rend_FreePreUploadedTexture(int handle, int map_type) {}
@@ -390,11 +392,13 @@ void rend_FreePreUploadedTexture(int handle, int map_type) {}
 // Returns 1 if there is mid video memory, 2 if there is low vid memory, or 0 if there is large vid memory
 int rend_LowVidMem() { return 0; }
 
+#ifndef __DREAMCAST__ // it has its own
 // Returns 1 if the renderer supports bumpmapping
 int rend_SupportsBumpmapping() { return 0; }
 
 // Sets a bumpmap to be rendered, or turns off bumpmapping altogether
 void rend_SetBumpmapReadyState(int state, int map) {}
+#endif
 
 // returns rendering statistics for the frame
 void rend_GetStatistics(tRendererStats *stats) {
@@ -474,6 +478,7 @@ color_array DeterminePointColor(g3Point const *pnt, bool disableGouraud, bool ch
   }
 }
 
+#ifndef __DREAMCAST__ // it has its own, which copies less
 // Takes nv vertices and draws the 3D polygon defined by those vertices.
 // Uses bitmap "handle" as a texture
 void rend_DrawPolygon3D(int handle, g3Point **p, int nv, int map_type) {
@@ -527,8 +532,11 @@ void rend_DrawPolygon3D(int handle, g3Point **p, int nv, int map_type) {
   }
 }
 
+#endif
+
 #endif // DEDICATED_ONLY
 
+#ifndef __DREAMCAST__
 // Takes nv vertices and draws the polygon defined by those vertices.  Uses bitmap "handle"
 // as a texture
 void rend_DrawMultitexturePolygon3D(int handle, g3Point **p, int nv, int map_type) {
@@ -573,3 +581,4 @@ void rend_DrawMultitexturePolygon3D(int handle, g3Point **p, int nv, int map_typ
 
   gpu_RenderPolygonUV2(&vArray2[0], nv);
 }
+#endif

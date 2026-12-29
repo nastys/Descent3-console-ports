@@ -765,7 +765,7 @@ void DMFCBase::LoadFunctions(int *api_func) {
   DLLGetGameAPI = (GetGameAPI_fp)api_func;
   DLLGetGameAPI(&API);
 
-  Objects = (object *)API.objs;
+  Objects = (object_array *)API.objs;
   Rooms = (room *)API.rooms;
   Terrain_seg = (terrain_segment *)API.terrain;
   Players = (player *)API.players;
@@ -774,7 +774,7 @@ void DMFCBase::LoadFunctions(int *api_func) {
   Ships = (ship *)API.ships;
   Weapons = (weapon *)API.weapons;
   Current_mission = (tMission *)API.Current_mission;
-  GameTextures = (texture *)API.GameTextures;
+  GameTextures = (texture_array *)API.GameTextures;
   GameVClips = (vclip *)API.GameVClips;
 
   // Do functions, variables
@@ -1175,14 +1175,14 @@ void DMFCBase::LoadFunctions(int *api_func) {
   Render_zoom = (float *)API.vp[18];
   Game_window_x = (int *)API.vp[19];
   Game_window_y = (int *)API.vp[20];
-  Poly_models = (poly_model *)API.vp[21];
+  Poly_models = (poly_model_array *)API.vp[21];
   VisEffects = (vis_effect *)API.vp[22];
   Highest_vis_effect_index = (int *)API.vp[23];
   Multi_next_level = (int *)API.vp[24];
   Level_info = (level_info *)API.vp[25];
   GameArgs = (void *)API.vp[26];
   Camera_view_mode = (int *)API.vp[27];
-  Object_info = (object_info *)API.vp[28];
+  Object_info = (object_info_array *)API.vp[28];
 }
 
 // DMFCBase::GameInit
@@ -4948,7 +4948,7 @@ const tMission *DMFCBase::GetCurrentMission(void) { return Current_mission; }
 
 room *DMFCBase::GetRooms(void) { return Rooms; }
 
-object *DMFCBase::GetObjects(void) { return Objects; }
+object_table DMFCBase::GetObjects(void) { return Objects; }
 
 terrain_segment *DMFCBase::GetTerrainSegs(void) { return Terrain_seg; }
 
@@ -4962,11 +4962,11 @@ ship *DMFCBase::GetShips(void) { return Ships; }
 
 weapon *DMFCBase::GetWeapons(void) { return Weapons; }
 
-texture *DMFCBase::GetGameTextures(void) { return GameTextures; }
+texture_table DMFCBase::GetGameTextures(void) { return GameTextures; }
 
 vclip *DMFCBase::GetGameVClips(void) { return GameVClips; }
 
-poly_model *DMFCBase::GetGamePolyModels(void) { return Poly_models; }
+poly_model_table DMFCBase::GetGamePolyModels(void) { return Poly_models; }
 
 ddgr_color *DMFCBase::GetPlayerColors(void) { return Player_colors; }
 

@@ -87,6 +87,14 @@ foreach(SCRIPT ${SCRIPTS})
   endif()
 endforeach()
 
+if(DREAMCAST)
+  foreach(SCRIPT ${SCRIPTS})
+    dc_module_entry_points(${SCRIPT} InitializeDLL ShutdownDLL GetGOScriptID GetTriggerScriptID GetCOScriptList
+      CreateInstance DestroyInstance CallInstanceEvent SaveRestoreState)
+  endforeach()
+  set_property(GLOBAL PROPERTY DC_SCRIPTS ${SCRIPTS})
+endif()
+
 include(HogMaker)
 MakeHog(
   TARGET HogFull

@@ -303,7 +303,7 @@
 #define TEXPAGE_COMMAND_CORONA 24
 
 // Declare this here because it's too big to put on the stack on the Mac
-static mngs_texture_page texpage1;
+VM_BSS static mngs_texture_page texpage1;
 
 extern char *TablefileNameOverride;
 
@@ -506,7 +506,13 @@ void mng_WriteNewTexturePage(CFILE *outfile, mngs_texture_page *texpage) {
 }
 
 void mng_InitTexturePage(mngs_texture_page *texpage) {
+#ifdef __DREAMCAST__
+  // Not the 64 KB of arrays, of which only the first num_proc_elements get used: this is called for each texture
+  memset(static_cast<void *>(texpage), 0, offsetof(mngs_texture_page, proc_type));
+  memset(texpage->proc_palette, 0, sizeof(texpage->proc_palette));
+#else
   memset(texpage, 0, sizeof(mngs_texture_page));
+#endif
   texpage->proc_thickness = 4;
   texpage->proc_heat = 200;
   texpage->proc_light = 1;
@@ -714,6 +720,9 @@ int mng_ReadNewTexturePage(CFILE *infile, mngs_texture_page *texpage) {
     if (texpage->num_proc_elements > MAX_PROC_ELEMENTS) {
       LOG_ERROR << "Warning! Too many procedural elements!";
       Int3();
+#ifdef __DREAMCAST__
+      Error("Too many procedural elements (%d)", texpage->num_proc_elements);
+#endif
     }
 
     for (i = 0; i < texpage->num_proc_elements; i++) {
@@ -876,8 +885,7 @@ int mng_FindSpecificTexPage(char *name, mngs_texture_page *texpage, int offset) 
   }
 
 try_again:;
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_TEXTURE, name, offset);
 
   while (!done) {
     if (cfeof(infile)) {
@@ -1114,7 +1122,9 @@ void mng_AssignTextureToTexPage(int n, mngs_texture_page *texpage) {
 
 // Loads in a texture page
 void mng_LoadNetTexturePage(CFILE *infile, bool overlay) {
+#ifndef __DREAMCAST__ // the next function does it
   memset(&texpage1, 0, sizeof(mngs_texture_page));
+#endif
 
   if (mng_ReadNewTexturePage(infile, &texpage1)) {
     int n;

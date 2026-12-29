@@ -492,9 +492,11 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 #include "chrono_timer.h"
 #include "log.h"
@@ -503,6 +505,7 @@
 #include "ddio.h"
 #include "descent.h"
 #include "game.h"
+#include "gamesequence.h"
 #include "cfile.h"
 #include "TelCom.h"
 #include "TelComEffects.h"
@@ -553,12 +556,18 @@ tTelComInfo Telcom_system;
 chunked_bitmap Telcom_bitmap; // background bitmap for telcom system
 static chunked_bitmap *hotspot_bitmaps;
 static int LoadTelcomBitmap(const char *filename, chunked_bitmap *bmp);
+#ifdef __DREAMCAST__
+static bool LoadTelcomImages();
+#endif
 static bool TelComMainMenu(tTelComInfo *tcs);
 
 static void TelCom_PrepareCustomKeyEvents(void);
 static void TelCom_PostProcessCustomKeyEvents(void);
 
 static int Telcom_mouse_x, Telcom_mouse_y;
+#ifdef __DREAMCAST__
+bool DC_MouseInUse(); // Otherwise there is no pointer
+#endif
 
 //===================================================================================================
 // Functions
@@ -574,15 +583,19 @@ void TelComInit(void) {
     return;
   }
 
+#ifndef __DREAMCAST__ // loaded each time it's shown there, to save memory
   if (!LoadTelcomBitmap(TELCOM_DISPLAY_OGF, &Telcom_bitmap))
     Error("Unable to open %s in TelCom system.", TELCOM_DISPLAY_OGF);
+#endif
 
   TelCom_init = true;
 
   // init telcom system structs
   InitSystems();
 
+#ifndef __DREAMCAST__
   atexit(TelComFree);
+#endif
 
   TelcomPageAllIn();
 }
@@ -807,6 +820,15 @@ bool TelComShow(bool ingame, bool ShipSelect) {
 
   hotspot_bitmaps = nullptr;
 
+#ifdef __DREAMCAST__
+  if (!LoadTelcomImages()) {
+    LOG_ERROR << "Unable to load the TelCom images";
+    FreeViewports();
+    if (windowmap.wm)
+      mem_free(windowmap.wm);
+    goto telcom_bad_error;
+  }
+#else
   int TelCom_bitmap = bm_AllocLoadFileBitmap(IGNORE_TABLE(TELCOM_DISPLAY_OGF), 0);
   if (!cfexist(HOTSPOT_DISPLAY)) {
     LOG_DEBUG << "Couldn't find HotSpot map, so I'm going to make one";
@@ -834,6 +856,7 @@ bool TelComShow(bool ingame, bool ShipSelect) {
       bm_FreeBitmap(TelCom_onbmp);
     }
   }
+#endif
 
   // turn off mipmapping
   Render_preferred_state.mipping = 0;
@@ -858,6 +881,10 @@ telcom_bad_error:
 
   if (hotspot_bitmaps)
     mem_free(hotspot_bitmaps);
+
+#ifdef __DREAMCAST__
+  TelComFree();
+#endif
 
   // must do this to clear out keyboard events
   ddio_KeyFlush();
@@ -1037,6 +1064,110 @@ int HotSpotB(int hotspot) {
     return -1;
   return hotspotmap.hs[hotspot].starting_y + hotspotmap.hs[hotspot].scanlines;
 }
+
+#ifdef __DREAMCAST__
+static void FinishPiece(int handle) {
+  bm_KeepInVideoMemory(handle);
+  if (bm_MoveToVideoMemory)
+    bm_MoveToVideoMemory(handle);
+}
+
+// Loads the hotspot map, the background with transparent windows, their corners, and the lit buttons. The two images
+// these come from are larger than the free memory, so this goes through them one row at a time.
+bool LoadTelcomImages() {
+  constexpr int PIECE = 128;
+
+  if (!cfexist(HOTSPOT_DISPLAY))
+    return false;
+  menutga_LoadHotSpotMap(-1, IGNORE_TABLE(HOTSPOT_DISPLAY), &hotspotmap, &windowmap);
+
+  auto fill_corner = [](int handle, int left, int top, int y, const uint16_t *pixels) {
+    if (y < top || y >= top + bm_h(handle, 0))
+      return;
+    const int w = bm_w(handle, 0);
+    uint16_t *dest = bm_data(handle, 0) + (y - top) * w;
+    for (int x = 0; x < w; x++) {
+      if (dest[x] & OPAQUE_FLAG)
+        dest[x] = pixels[left + x];
+    }
+  };
+
+  std::vector<uint16_t> row;
+  Telcom_bitmap = {};
+  const bool ok = bm_ReadRows(IGNORE_TABLE(TELCOM_DISPLAY_OGF), [&](int y, const uint16_t *pixels, int w) {
+    if (y == 0) {
+      Telcom_bitmap.pw = w;
+      Telcom_bitmap.w = (w + PIECE - 1) / PIECE;
+      Telcom_bitmap.bm_array = nullptr;
+    }
+    if (y % PIECE == 0) {
+      const int count = Telcom_bitmap.w * Telcom_bitmap.h;
+      Telcom_bitmap.bm_array =
+          static_cast<int *>(mem_realloc(Telcom_bitmap.bm_array, (count + Telcom_bitmap.w) * sizeof(int)));
+      for (int i = 0; i < Telcom_bitmap.w; i++) {
+        Telcom_bitmap.bm_array[count + i] = bm_AllocLateBitmap(PIECE, PIECE);
+        bm_ClearBitmap(Telcom_bitmap.bm_array[count + i]);
+      }
+      Telcom_bitmap.h++;
+    }
+    Telcom_bitmap.ph = y + 1;
+
+    row.assign(pixels, pixels + w);
+    for (int i = 0; i < windowmap.num_of_windows; i++) {
+      const auto &wnd = windowmap.wm[i];
+      if (wnd.t_top_y != -1) {
+        fill_corner(wnd.lt_bmp, wnd.l_start_x, wnd.t_top_y, y, pixels);
+        fill_corner(wnd.rt_bmp, wnd.r_start_x, wnd.t_top_y, y, pixels);
+      }
+      if (wnd.b_top_y != -1) {
+        fill_corner(wnd.lb_bmp, wnd.l_start_x, wnd.b_top_y, y, pixels);
+        fill_corner(wnd.rb_bmp, wnd.r_start_x, wnd.b_top_y, y, pixels);
+      }
+      if (y >= wnd.t_top_y && y < wnd.b_bottom_y) {
+        for (int x = wnd.l_start_x; x < wnd.r_end_x; x++)
+          row[x] = NEW_TRANSPARENT_COLOR;
+      }
+    }
+
+    int *pieces = Telcom_bitmap.bm_array + (y / PIECE) * Telcom_bitmap.w;
+    for (int i = 0; i < Telcom_bitmap.w; i++) {
+      memcpy(bm_data(pieces[i], 0) + (y % PIECE) * PIECE, &row[i * PIECE],
+             std::min(PIECE, w - i * PIECE) * sizeof(uint16_t));
+    }
+    if ((y + 1) % PIECE == 0) {
+      for (int i = 0; i < Telcom_bitmap.w; i++)
+        FinishPiece(pieces[i]);
+    }
+  });
+  if (!ok)
+    return false;
+  for (int i = 0; Telcom_bitmap.ph % PIECE != 0 && i < Telcom_bitmap.w; i++)
+    FinishPiece(Telcom_bitmap.bm_array[(Telcom_bitmap.h - 1) * Telcom_bitmap.w + i]);
+
+  // The first hotspot has no image
+  if (hotspotmap.num_of_hotspots > 1 && cfexist(TELCOM_DISPLAY_OGF_ON)) {
+    std::vector<int> handles(hotspotmap.num_of_hotspots, -1);
+    hotspot_bitmaps = mem_rmalloc<chunked_bitmap>(hotspotmap.num_of_hotspots);
+    const bool lit_ok = bm_ReadRows(IGNORE_TABLE(TELCOM_DISPLAY_OGF_ON), [&](int y, const uint16_t *pixels, int) {
+      for (int i = 1; i < hotspotmap.num_of_hotspots; i++) {
+        const int top = HotSpotT(i), w = HotSpotW(i), h = HotSpotH(i);
+        if (y < top || y >= top + h)
+          continue;
+        if (y == top)
+          handles[i] = bm_AllocBitmap(w, h, 0);
+        memcpy(bm_data(handles[i], 0) + (y - top) * w, pixels + HotSpotL(i), w * sizeof(uint16_t));
+        if (y == top + h - 1) {
+          bm_CreateChunkedBitmap(handles[i], &hotspot_bitmaps[i]);
+          bm_FreeBitmap(handles[i]);
+        }
+      }
+    });
+    if (!lit_ok)
+      return false;
+  }
+  return true;
+}
+#endif
 
 int LoadTelcomBitmap(const char *filename, chunked_bitmap *chunk) {
   int bm_handle = bm_AllocLoadFileBitmap(IGNORE_TABLE(filename), 0);
@@ -1294,6 +1425,14 @@ bool TelComMainMenu(tTelComInfo *tcs) {
 
   // Set the screen active
   TelcomRenderSetScreen(0);
+#ifdef __DREAMCAST__
+  for (mm = 0; mm < TCMAX_MMBUTTONS; mm++) {
+    if (MMButtons[mm].enabled) {
+      TelComSetFocusOnEffect(MMButtons[mm].efxid);
+      break;
+    }
+  }
+#endif
 
   bool done = false;
 
@@ -2090,7 +2229,11 @@ void TelcomRenderMouse(void) {
   rend_SetAlphaType(AT_CONSTANT + AT_TEXTURE);
   rend_SetAlphaValue(255);
 
+#ifdef __DREAMCAST__
+  if (TC_cursor > -1 && DC_MouseInUse()) {
+#else
   if (TC_cursor > -1) {
+#endif
     int mx, my;
     mx = Telcom_mouse_x;
     my = Telcom_mouse_y;
@@ -2656,6 +2799,11 @@ void TelComHandleAllEvents(tTelComInfo *tcs) {
 
   TelCom_PostProcessCustomKeyEvents();
 
+#ifdef __DREAMCAST__
+  if (!DC_MouseInUse()) {
+    Telcom_mouse_last_effect = -1;
+  } else {
+#endif
   // Now check mouse position and button state
   int x, y;
   int buttons;
@@ -2717,6 +2865,9 @@ void TelComHandleAllEvents(tTelComInfo *tcs) {
   } else {
     Telcom_system.Telcom_mouse_downtime = 0;
   }
+#ifdef __DREAMCAST__
+  }
+#endif
 
   // If we are calling the telcom from inside the game, than we have some processing to do
   if (Telcom_called_from_game && (Game_mode & GM_MULTI)) {
@@ -2911,6 +3062,23 @@ void TelComHandleKeyPress(int key, bool click, int screen_id) {
   } break;
   case TCSYS_UP:
   case TCSYS_DOWN: {
+#ifdef __DREAMCAST__
+    // Briefings have buttons on the screen for scrolling a text, which can't have the focus
+    bool scrolled = false;
+    for (int i = Screen_roots[screen_id]; i != -1 && !scrolled; i = TCEffects[i].next) {
+      const auto &info = TCEffects[i].buttoninfo;
+      if (TCEffects[i].type != EFX_BUTTON || info.button_type != (key == TCSYS_UP ? BUTT_UPARROW : BUTT_DOWNARROW) ||
+          info.parent == -1)
+        continue;
+      const int type = TCEffects[info.parent].type;
+      if (type == EFX_TEXT_STATIC || type == EFX_TEXT_TYPE || type == EFX_TEXT_FADE) {
+        SendEventToEffect(info.parent, key == TCSYS_UP ? TEVT_SCROLLUP : TEVT_SCROLLDOWN);
+        scrolled = true;
+      }
+    }
+    if (scrolled)
+      break;
+#endif
     int curr_focus = -1;
     int node = Screen_roots[screen_id];
     while (node != -1) {
@@ -3020,6 +3188,11 @@ void TelComHandleKeyPress(int key, bool click, int screen_id) {
         }
       }
     }
+#ifdef __DREAMCAST__
+    // In a briefing, go to the next page, or leave at the end
+    if (curr_focus == -1 && click && Telcom_system.current_status == TS_MISSION)
+      TelComSendEvent(TEVT_TCNEXT);
+#endif
     if (curr_focus == -1)
       break;
     if (TCEffects[curr_focus].buttoninfo.click_type == CLICKTYPE_DOWN) {
@@ -3323,7 +3496,7 @@ void TelcomPageAllIn(void) {
   // Page in all bitmaps
   count = Telcom_bitmap.w * Telcom_bitmap.h;
   for (i = 0; i < count; i++) {
-    bm_data(Telcom_bitmap.bm_array[i], 0);
+    bm_ReadOnlyData(Telcom_bitmap.bm_array[i], 0);
     UpdateInitMessage(amount_loaded);
   }
   amount_loaded += TELCOM_BITMAP_PORTION;
@@ -3421,6 +3594,16 @@ tSSShipInfo SSShips[MAX_NUM_SHIPS];
 // This is the function called by TelCom to choose a ship
 void TelComSingleShipSelect(tTelComInfo *tcs) {
   int found_ships = TCSSCollectInfo();
+#ifdef __DREAMCAST__
+  if (DC_Keep_ship)
+    return;
+  // Any ship can be chosen with the level, also one that isn't offered here. Then it stays.
+  const int current = Players[Player_num].ship_index;
+  if (current >= 0 && Ships[current].used && PlayerIsShipAllowed(Player_num, current) &&
+      std::none_of(std::begin(SSShips), std::end(SSShips),
+                   [&](const tSSShipInfo &s) { return s.found && s.ship_index == current; }))
+    return;
+#endif
   if (found_ships < 2 || found_ships > 3) {
     // not supported
     LOG_DEBUG.printf("Skipping Single Player Ship Selecting, %d ships found", found_ships);
@@ -3704,7 +3887,9 @@ void TCSSSCallback(void) {
 
   // backup user-specified aspect ratio, than disable it for ship select screen
   float aspect = g3_GetAspectRatio();
+#ifndef __DREAMCAST__ // the television's shape doesn't depend on what is shown
   g3_SetAspectRatio(0.0f);
+#endif
 
   g3_StartFrame(&viewer_eye, &viewer_orient, D3_DEFAULT_ZOOM);
   rend_SetFlatColor(0);

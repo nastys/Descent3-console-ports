@@ -650,6 +650,12 @@ bool LoadLevelInfo(const std::filesystem::path &filename, level_info &info);
 //	parm1 = -1, for 1st just opened level
 //	parm2 = -2, for done loading.
 int LoadLevel(char *filename, void (*cb_fn)(const char *, int, int) = nullptr);
+#ifdef __DREAMCAST__
+extern bool Level_too_large; // why LoadLevel() failed
+
+// Makes the volume lights of a room with a volume_source available
+void ReadVolumeLights(room *rp);
+#endif
 
 // Save a level file
 // Returns 1 if file saved ok, else 0

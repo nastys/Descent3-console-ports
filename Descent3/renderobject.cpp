@@ -785,7 +785,7 @@ void ComputeDebugVisFaceUpperLeft(room *rp, face *fp, vector *upper_left, float 
   avg_vert /= fp->num_verts;
   // Make the orientation matrix
   // Reverse the normal because we're looking "at" the face, not from it
-  fvec = -fp->normal;
+  fvec = -vector(fp->normal);
 
   vm_VectorToMatrix(&face_matrix, &fvec, nullptr, nullptr);
   // Make the transformation matrix
@@ -875,7 +875,7 @@ void DrawRoomVisPnts(object *obj) {
         src_verts[j] = rp->verts[src_fp->face_verts[j]];
         src_vertp[j] = &src_verts[j];
       }
-      vector fvec = -src_fp->normal;
+      vector fvec = -vector(src_fp->normal);
       vm_VectorToMatrix(&src_matrix, &fvec, nullptr, nullptr);
       ComputeDebugVisFaceUpperLeft(rp, src_fp, &src_upper_left, &src_width, &src_height, &src_center);
 
@@ -1232,6 +1232,9 @@ void RenderObject(object *obj) {
     return;
   // Mark this a rendered this frame
   obj->flags |= OF_RENDERED;
+#ifdef __DREAMCAST__
+  ObjWake(obj);
+#endif
   // If we're not rendering from a mirror, mark this object as rendered
   if (Render_mirror_for_room == false)
     obj->flags &= ~OF_SAFE_TO_RENDER;
@@ -1641,11 +1644,17 @@ void RenderObject_DrawPolymodel(object *obj, float *normalized_times) {
         use_effect = 1;
       }
     }
+#ifdef __DREAMCAST__
+    Detail_settings.Bumpmapping_enabled = DC_Bump_mapping; // the presets set it by mistake
+#endif
     if (Detail_settings.Bumpmapping_enabled && (obj->type == OBJ_ROBOT || obj->type == OBJ_PLAYER)) {
       pe.bump_light_pos = obj->pos;
       pe.bump_light_pos.y() += 100;
       pe.bump_scalar = 1;
       pe.type |= PEF_BUMPMAPPED;
+#ifdef __DREAMCAST__
+      use_effect = 1;
+#endif
       use_effect = 1;
     }
   }
@@ -1793,9 +1802,15 @@ int IsPointVisible(vector *pos, float size, float *pointz) {
       return 0; // behind plane!
     if (pnt.p3_z > Far_clip_z + size)
       return 0; // too far away!
-    if (Render_FOV != last_render_fov) {
-      last_render_fov = Render_FOV;
-      int angle_adjust = (Render_FOV / 2) * (65536 / 360);
+#ifdef __DREAMCAST__
+    // Wide pictures show more than this angle
+    const float fov = std::max(Render_FOV, 2 * atanf(1.0f / Matrix_scale.x()) * (180.0f / PI));
+#else
+    const float fov = Render_FOV;
+#endif
+    if (fov != last_render_fov) {
+      last_render_fov = fov;
+      int angle_adjust = (fov / 2) * (65536 / 360);
       vector rvec = {1, 0, 0};
       vector lvec = {-1, 0, 0};
       vector tvec = {0, 1, 0};

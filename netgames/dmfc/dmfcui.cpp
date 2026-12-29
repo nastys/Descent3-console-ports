@@ -115,6 +115,9 @@
  * $NoKeywords: $
  */
 
+#ifdef __DREAMCAST__
+#include "../../dreamcast/network.h"
+#endif
 #include "gamedll_header.h"
 #include "DMFC.h"
 #include "dmfcinternal.h"
@@ -758,6 +761,10 @@ void WaitForPlayersCallback(void) {
 //
 //	Displays the dialog for in the beginning of the level, waiting for all the players
 void DMFCBase::DoDMFCUIWaitForPlayers(bool clients_wait) {
+#ifdef __DREAMCAST__
+  if (DC_Only_this_console)
+    return; // both are there already
+#endif
   if (GetLocalRole() != LR_SERVER)
     return;
 

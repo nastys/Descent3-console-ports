@@ -578,6 +578,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __DREAMCAST__
+#include "memory_card.h"
+#include "sd_card.h"
+#endif
 #include "Mission.h"
 #include "PilotPicsAPI.h"
 
@@ -1208,6 +1212,62 @@ void PilotSelect() {
   menu.Destroy();
 }
 
+// Gives the pilot the controls which are in use now
+static void PilotCopyCurrentControls(pilot *Pilot) {
+  for (int id = 0; id < NUM_CONTROLLER_FUNCTIONS; id++) {
+    ct_type type[2];
+    ct_config_data value;
+    uint8_t flags[2];
+    Controller->get_controller_function(Controller_needs[id].id, type, &value, flags);
+    Pilot->controls[id].id = Controller_needs[id].id;
+    Pilot->controls[id].type[0] = type[0];
+    Pilot->controls[id].type[1] = type[1];
+    Pilot->controls[id].value = value;
+    Pilot->controls[id].flags[0] = flags[0];
+    Pilot->controls[id].flags[1] = flags[1];
+  }
+}
+
+#ifdef __DREAMCAST__
+static bool HasItemButton() {
+  ct_type type[2];
+  ct_config_data value;
+  uint8_t flags[2];
+  Controller->get_controller_function(ctfINV_USEBTN, type, &value, flags);
+  return CONTROLLER_CTL1_VALUE(CONTROLLER_VALUE(value)) != NULL_BINDING;
+}
+
+void PilotUseConsolePilot() {
+  const std::string filename = std::string(CONSOLE_PILOT_NAME) + PLTEXTENSION;
+  char name[PILOT_STRING_SIZE] = "";
+
+  Current_pilot.clean(true);
+  Current_pilot.set_filename(filename);
+  if (cfexist(cf_GetWritableBaseDirectory() / filename)) {
+    PltReadFile(&Current_pilot, true, true);
+    Current_pilot.get_name(name);
+  }
+
+  if (!name[0]) {
+    // The first time, or the file can't be used
+    PilotInitData(&Current_pilot);
+    Current_pilot.set_name(CONSOLE_PILOT_NAME);
+    Current_pilot.set_filename(filename);
+    RestoreDefaultControls();
+    PilotCopyCurrentControls(&Current_pilot);
+    if (PltWriteFile(&Current_pilot) != PLTW_NO_ERROR)
+      LOG_WARNING << "Unable to save the pilot";
+  } else if (!HasItemButton()) {
+    // Pilots of earlier versions don't have the combinations with Y
+    RestoreDefaultControls();
+    PilotCopyCurrentControls(&Current_pilot);
+    PltWriteFile(&Current_pilot);
+  }
+  Default_pilot = filename;
+  Current_pilot.get_difficulty(&ingame_difficulty);
+}
+#endif
+
 //////////////////////////////////////////////////////////////
 // Brings up the Create A New Pilot Dialog
 bool PilotCreate(pilot *Pilot, bool forceselection) {
@@ -1257,18 +1317,7 @@ bool PilotCreate(pilot *Pilot, bool forceselection) {
 
       RestoreDefaultControls();
 
-      for (int id = 0; id < NUM_CONTROLLER_FUNCTIONS; id++) {
-        ct_type type[2];
-        ct_config_data value;
-        uint8_t flags[2];
-        Controller->get_controller_function(Controller_needs[id].id, type, &value, flags);
-        Pilot->controls[id].id = Controller_needs[id].id;
-        Pilot->controls[id].type[0] = type[0];
-        Pilot->controls[id].type[1] = type[1];
-        Pilot->controls[id].value = value;
-        Pilot->controls[id].flags[0] = flags[0];
-        Pilot->controls[id].flags[1] = flags[1];
-      }
+      PilotCopyCurrentControls(Pilot);
       switch (PltWriteFile(Pilot, true)) {
       case PLTW_CFILE_FATAL: {
         // real bad error trying to open file to write to
@@ -1581,7 +1630,15 @@ bool PltDelete(pilot *Pilot) {
   std::string pfilename = Pilot->get_filename();
   std::error_code ec;
   if (!pfilename.empty()) {
+#ifdef __DREAMCAST__
+    DC_DeleteFile(pfilename);
+    const bool removed = std::filesystem::remove(cf_GetWritableBaseDirectory() / pfilename, ec);
+    if (DC_HaveSdCard())
+      DC_SyncSdCard();
+    return removed;
+#else
     return std::filesystem::remove(cf_GetWritableBaseDirectory() / pfilename, ec);
+#endif
   } else {
     Int3(); // this is odd
 
@@ -1595,7 +1652,15 @@ bool PltDelete(pilot *Pilot) {
     PltMakeFNValid(pname);
 
     pfilename = std::string(pname) + PLTEXTENSION;
+#ifdef __DREAMCAST__
+    DC_DeleteFile(pfilename);
+    const bool removed = std::filesystem::remove(cf_GetWritableBaseDirectory() / pfilename, ec);
+    if (DC_HaveSdCard())
+      DC_SyncSdCard();
+    return removed;
+#else
     return std::filesystem::remove(cf_GetWritableBaseDirectory() / pfilename, ec);
+#endif
   }
 }
 

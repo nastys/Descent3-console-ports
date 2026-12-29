@@ -474,6 +474,9 @@ protected:
   virtual void OnKeyUp(int btn);            // override: behavior when key released.
   virtual void OnAttachToWindow();          // when gadget is added to a window (AddGadget is called)
   virtual void OnDetachFromWindow();        // when gadget is detached from window
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override { return key == KEY_LEFT || key == KEY_RIGHT; }
+#endif
 };
 
 //	CLASS newuiEditBox
@@ -842,6 +845,17 @@ void newuiMenu::Create() {
   m_titlex = NEWUI_MEDWIN_TITLE_X;
   m_titley = NEWUI_MEDWIN_TITLE_Y;
   m_align = NEWUI_ALIGN_VERT;
+
+#ifdef __DREAMCAST__
+  // The picture in the demo is an earlier one, with everything in other places
+  if (m_bkg->width() == 504) {
+    m_sheetx += 37;
+    m_sheety += 19;
+    m_optionsx += 39;
+    m_optionsy += 26;
+    m_titlex -= 47;
+  }
+#endif
 
   m_uiframe_cb = GetUICallback();
   m_activate_sheet_cb = nullptr;
@@ -2285,6 +2299,20 @@ void newuiMenuOptionButton::OnKeyDown(int key) {
 
 void newuiMenuOptionButton::OnKeyUp(int key) {}
 
+#ifdef __DREAMCAST__
+// Along the row or column of options, the others are what is next. The other two directions go to the page.
+bool newuiMenuOptionButton::UsesArrow(int key) {
+  const bool sideways = key == KEY_LEFT || key == KEY_RIGHT;
+  return static_cast<newuiMenu *>(m_Wnd)->IsHorizontal() == sideways;
+}
+
+// Coming back from a page goes to its own button
+UIGadget *newuiMenuOptionButton::EntryPoint() {
+  UIGadget *open = static_cast<newuiMenu *>(m_Wnd)->OpenButton();
+  return open ? open : this;
+}
+#endif
+
 //////////////////////////////////////////////////////////////////////////////
 //	CLASS creates an arrow button that is sensitive to touch (when down, always select)
 
@@ -3231,6 +3259,17 @@ void newuiListBox::OnKeyDown(int key) {
 // behavior when key is released.
 void newuiListBox::OnKeyUp(int key) {}
 
+#ifdef __DREAMCAST__
+// Up and down leave the list at its ends, but only when pressed anew, so that holding them stops there
+bool newuiListBox::UsesArrow(int key) {
+  if (key == KEY_UP)
+    return m_SelectedIndex > 0 || !UI_input.key_first_press;
+  if (key == KEY_DOWN)
+    return m_SelectedIndex < m_NumItems - 1 || !UI_input.key_first_press;
+  return false;
+}
+#endif
+
 // behavior when mouse button is pressed.
 void newuiListBox::OnMouseBtnDown(int btn) {
   bool mouse_in_gadget = PT_IN_GADGET(m_Wnd, this, UI_input.mx, UI_input.my);
@@ -3802,6 +3841,13 @@ void newuiComboBox::OnDraw() {
 //	behavior when key is pressed.
 void newuiComboBox::OnKeyDown(int key) {
   int new_selected_index = m_Index;
+
+#ifdef __DREAMCAST__
+  if (key == KEY_LEFT)
+    key = KEY_UP;
+  else if (key == KEY_RIGHT)
+    key = KEY_DOWN;
+#endif
 
   if (key == KEY_UP) {
     if (m_Index > 0) {

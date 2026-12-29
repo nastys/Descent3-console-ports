@@ -52,6 +52,8 @@
  * $NoKeywords: $
  */
 
+#include <vector>
+
 #include <cstring>
 
 #include "log.h"
@@ -69,6 +71,7 @@
 #include "multi.h"
 
 #include "osiris_share.h"
+#include "mem.h"
 
 #define GB_MENU_REQ_TEXT 1
 #define GB_MENU_REQ_SELECT 2
@@ -82,7 +85,7 @@
 #define BUDDYMENU_ITEM_W 226
 #define UID_BUDDYCMD 0x100
 
-static gb_menu Guidebot_menu_data;
+VM_BSS static gb_menu Guidebot_menu_data;
 static int Guidebot_data_download_status;
 
 // downloads data for the buddybot
@@ -111,6 +114,22 @@ void BuddyDisplay(void) {
   gbcommand_wnd.Create(Guidebot_menu_data.title, 0, 0, WND_HELP_W, WND_HELP_H);
   sheet = gbcommand_wnd.GetSheet();
 
+#ifdef __DREAMCAST__
+  // A list, which the controller can move through
+  constexpr int LIST_ID = UID_BUDDYCMD - 1;
+  sheet->NewGroup(nullptr, 0, 0);
+  newuiListBox *list = sheet->AddListBox(WND_HELP_W - 80, WND_HELP_H - 128, LIST_ID, UILB_NOSORT);
+  std::vector<int> commands;
+  for (index = 0; index < Guidebot_menu_data.num_commands; index++) {
+    if (Guidebot_menu_data.command_type[index] == GBCT_STRING_DIALOG)
+      continue; // needs a keyboard
+    list->AddItem(Guidebot_menu_data.command_text[index]);
+    commands.push_back(index);
+  }
+  sheet->NewGroup(nullptr, 60, WND_HELP_H - 100, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_OK, LIST_ID);
+  sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+#else
   // add commands
   sheet->NewGroup(nullptr, 10, 10);
   gbcommand_wnd.AddAcceleratorKey(KEY_F4, UID_CANCEL);
@@ -143,6 +162,7 @@ void BuddyDisplay(void) {
   // Double space
   sheet->NewGroup(nullptr, WND_HELP_W - 240, WND_HELP_H - 96, NEWUI_ALIGN_HORIZ);
   sheet->AddLongButton(TXT_PRESSESCRET, UID_CANCEL);
+#endif
   gbcommand_wnd.AddAcceleratorKey(KEY_ESC, UID_OK);
 
   gbcommand_wnd.Open();
@@ -164,6 +184,13 @@ void BuddyDisplay(void) {
       exit_menu = true;
       break;
     default:
+#ifdef __DREAMCAST__
+      if (res != LIST_ID)
+        break;
+      if (list->GetCurrentIndex() < 0 || list->GetCurrentIndex() >= static_cast<int>(commands.size()))
+        break;
+      res = UID_BUDDYCMD + commands[list->GetCurrentIndex()];
+#endif
       BuddyProcessCommand(res);
       exit_menu = true;
       break;
@@ -368,7 +395,8 @@ int BuddyBotDownloadData(void) {
     // no need to download data, we already have access to it
     // fill in Guidebot_menu_data and leave
     object *b_obj = ObjGet(Buddy_handle[Player_object->id]);
-    ASSERT(b_obj);
+    if (!b_obj) // some levels have none
+      return -1;
 
     gb_com command;
     command.action = COM_GET_MENU;

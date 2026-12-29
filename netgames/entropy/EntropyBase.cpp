@@ -110,7 +110,7 @@ IDMFC *DMFCBase = nullptr;
 static IDmfcStats *dstat = nullptr;
 // these are some helper pointers, so we don't have to constantly query
 // DMFC for these arrays, we can query once and just save it for just future use.
-object *dObjects;
+object_table dObjects;
 static player *dPlayers;
 room *dRooms;
 

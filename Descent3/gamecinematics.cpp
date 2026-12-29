@@ -679,7 +679,7 @@ bool Cinematic_StartCine(tGameCinematic *info, const char *text_string, int came
 
   // setup camera AI
   SetObjectControlType(camera, CT_AI);
-  memset(camera->ai_info, 0, sizeof(ai_frame));
+  AIClearFrame(camera->ai_info);
 
   camera->ai_info->ai_class = AIC_STATIC;
   camera->ai_info->ai_type = AIT_AIS;

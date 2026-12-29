@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <limits>
 
+#include "split_screen.h"
 #include "attach.h"
 #include "collide.h"
 #include "D3ForceFeedback.h"
@@ -1229,7 +1230,7 @@ void do_physics_sim(object *obj) {
       {
         tmap = Rooms[hit_info.hit_face_room[0]].faces[hit_info.hit_face[0]].tmap;
       } else {
-        tmap = Terrain_tex_seg[Terrain_seg[CELLNUM(hit_info.hit_face_room[0])].texseg_index].tex_index;
+        tmap = Terrain_tex_seg[TerrainTexSeg(CELLNUM(hit_info.hit_face_room[0]))].tex_index;
       }
       f_volatile_lava = (GameTextures[tmap].flags & (TF_VOLATILE + TF_LAVA)) != 0;
       f_forcefield = (GameTextures[tmap].flags & TF_FORCEFIELD) != 0;
@@ -1297,7 +1298,7 @@ void do_physics_sim(object *obj) {
                 SetObjectDeadFlag(obj);
               }
             } else {
-              if (GameTextures[Terrain_tex_seg[Terrain_seg[CELLNUM(hit_info.hit_room)].texseg_index].tex_index].flags &
+              if (GameTextures[Terrain_tex_seg[TerrainTexSeg(CELLNUM(hit_info.hit_room))].tex_index].flags &
                   (TF_VOLATILE | TF_LAVA)) {
                 SetObjectDeadFlag(obj);
               }
@@ -1751,7 +1752,9 @@ bool PhysComputeWalkerPosOrient(object *obj, vector *pos, matrix *orient) {
     fate = PhysCastWalkRay(obj, &obj->pos, &foot_pnt, &hp);
 
     if (fate == HIT_NONE) {
+#ifndef __DREAMCAST__ // it would be written in every frame, which takes 6 ms
       LOG_WARNING.printf("Walking object %d should be falling", OBJNUM(obj));
+#endif
       //			SetObjectDeadFlag(obj);
       f_ok = false;
     } else {
@@ -2542,6 +2545,10 @@ void do_vis_physics_sim(vis_effect *vis) {
 }
 
 void phys_apply_force(object *obj, vector *force_vec, int16_t weapon_index) {
+  AsPlayer as(obj);
+#ifdef __DREAMCAST__
+  ObjWake(obj);
+#endif
   if (obj->mtype.phys_info.mass == 0.0)
     return;
 

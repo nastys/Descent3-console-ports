@@ -280,10 +280,17 @@
 #include "config.h"
 #include "args.h"
 #include "mem.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
 // TODO: MTS: this is only used in this file.
 int Num_textures = 0;
+#ifdef __DREAMCAST__
+paged_array<texture, MAX_TEXTURES> GameTextures;
+#else
 texture GameTextures[MAX_TEXTURES];
+#endif
 
 static int Total_memory_saved = 0;
 
@@ -328,6 +335,9 @@ int AllocTexture(void) {
 
   Num_textures++;
 
+#ifdef __DREAMCAST__
+  GameTextures.Reserve(i);
+#endif
   memset(&GameTextures[i], 0, sizeof(texture));
 
   GameTextures[i].used = 1;
@@ -357,7 +367,7 @@ int FindTextureName(const char *name) {
   for (i = 0; i < MAX_TEXTURES && num_counted < Num_textures; i++) {
     if (GameTextures[i].used) {
       num_counted++;
-      if (!stricmp(name, GameTextures[i].name))
+      if (SameName(name, GameTextures[i].name))
         return i;
     }
   }
@@ -424,7 +434,11 @@ int AllocateProceduralForTexture(int handle) {
   GameTextures[handle].procedural->osc_time = 0;
   GameTextures[handle].procedural->osc_value = 8;
 
+#ifdef __DREAMCAST__
+  GameTextures[handle].procedural->procedural_bitmap = bm_AllocLateBitmap(w, h);
+#else
   GameTextures[handle].procedural->procedural_bitmap = bm_AllocBitmap(w, h, 0);
+#endif
   ASSERT(GameTextures[handle].procedural->procedural_bitmap >= 0);
 
   GameTextures[handle].procedural->memory_type = PROC_MEMORY_TYPE_NONE;
@@ -650,7 +664,12 @@ void PageInTexture(int n, bool resize) {
 
   texture *texp = &GameTextures[n];
 
-  bm_data(texp->bm_handle, 0);
+#ifdef __DREAMCAST__
+  if (DC_IsCompressed(texp->bm_handle))
+    return; // it is small as it is, and only the renderer needs it
+#endif
+
+  bm_ReadOnlyData(texp->bm_handle, 0);
 
 #ifndef EDITOR
   if (resize == true && (Mem_low_memory_mode || Low_vidmem))
@@ -758,7 +777,7 @@ void BuildTextureBumpmaps(int texhandle) {
   buffer = (int8_t *)mem_malloc(w * h);
   ASSERT(buffer);
 
-  uint16_t *src_data = (uint16_t *)bm_data(GameTextures[texhandle].bm_handle, 0);
+  const uint16_t *src_data = bm_ReadOnlyData(GameTextures[texhandle].bm_handle, 0);
 
   // create the grayscale
   for (i = 0; i < h; i++) {

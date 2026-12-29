@@ -905,6 +905,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "split_screen.h"
 #include "weapon.h"
 #include "descent.h"
 #include "polymodel.h"
@@ -1179,7 +1180,7 @@ void AquireElectricalTarget(object *obj) {
     fq.startroom = obj->roomnum;
     fq.p1 = &dest;
     fq.rad = (scalar).0001f;
-    fq.thisobjnum = Objects - obj;
+    fq.thisobjnum = OBJNUM(obj);
     fq.ignore_obj_list = nullptr;
     fq.flags = FQ_CHECK_OBJS | FQ_IGNORE_POWERUPS | FQ_IGNORE_WEAPONS;
 
@@ -1448,7 +1449,7 @@ object *HomingAquireTarget(object *obj) {
     } else if (obj->effect_info && (obj->effect_info->type_flags & EF_CLOAKED)) {
       f_locked = false;
     } else if (vm_Dot3Product(to_target, obj->orient.fvec) > Weapons[obj->id].homing_fov) {
-      if (track_goal == Player_object && Player_object->type == OBJ_PLAYER) {
+      if (track_goal && track_goal->type == OBJ_PLAYER && (track_goal == Player_object || IsSecondPlayer(track_goal))) {
         float sound_delta;
         float volume;
 
@@ -1535,10 +1536,12 @@ object *HomingAquireTarget(object *obj) {
     if (Gametime > obj->ctype.laser_info.last_track_time + HOMING_FIND_LOC_INTERVAL) {
       obj->ctype.laser_info.last_track_time = Gametime;
 
+      const int parent_num = OBJNUM(weapon_parent); // a slow search
       for (i = 0; i <= Highest_object_index; i++) {
-        if (BOA_IsVisible(obj->roomnum, Objects[i].roomnum)) {
-          if ((i != OBJNUM(weapon_parent)) && ((Objects[i].type == OBJ_BUILDING && Objects[i].ai_info) ||
-                                               (Objects[i].type == OBJ_ROBOT) || (Objects[i].type == OBJ_PLAYER))) {
+        // The type first, as that rules out most of them
+        if ((i != parent_num) && ((Objects[i].type == OBJ_BUILDING && Objects[i].ai_info) ||
+                                             (Objects[i].type == OBJ_ROBOT) || (Objects[i].type == OBJ_PLAYER))) {
+          if (BOA_IsVisible(obj->roomnum, Objects[i].roomnum)) {
             vector to_target = Objects[i].pos - obj->pos;
 
             if (Objects[i].effect_info && Objects[i].effect_info->type_flags & EF_CLOAKED)
@@ -2717,7 +2720,7 @@ void DoZoomEffect(player_weapon *pw, uint8_t clear) {
     fq.startroom = obj->roomnum;
     fq.p1 = &dest;
     fq.rad = (scalar).0001f;
-    fq.thisobjnum = Objects - obj;
+    fq.thisobjnum = OBJNUM(obj);
     fq.ignore_obj_list = nullptr;
     fq.flags = FQ_CHECK_OBJS | FQ_IGNORE_POWERUPS | FQ_IGNORE_WEAPONS;
 
@@ -2744,6 +2747,7 @@ void DoZoomEffect(player_weapon *pw, uint8_t clear) {
 
 // Called when a player dies or switches weapons to clear out any active weapon stuff
 void ClearPlayerFiring(object *objp, int weapon_type) {
+  AsPlayer as(objp);
   // Check parms
   ASSERT(objp->type == OBJ_PLAYER);
   //	ASSERT(objp->id == Player_num);
@@ -3237,8 +3241,9 @@ object *FindSpawnHomingTarget(object *obj) {
   int best_index = -1;
   object *weapon_parent = ObjGet(obj->parent_handle);
 
+  const int parent_num = OBJNUM(weapon_parent); // a slow search
   for (i = 0; i <= Highest_object_index; i++) {
-    if ((i != OBJNUM(weapon_parent)) && ((Objects[i].type == OBJ_ROBOT) || (Objects[i].type == OBJ_PLAYER) ||
+    if ((i != parent_num) && ((Objects[i].type == OBJ_ROBOT) || (Objects[i].type == OBJ_PLAYER) ||
                                          (Objects[i].type == OBJ_BUILDING && Objects[i].ai_info))) {
       if (BOA_IsVisible(obj->roomnum, Objects[i].roomnum)) {
         vector to_target = Objects[i].pos - obj->pos;
@@ -3391,6 +3396,7 @@ void CreateCountermeasureFromObject(object *parent, int weapon_id) {
 
 // Releases the guided missile of a passed in player
 void ReleaseGuidedMissile(int slot) {
+  AsPlayer as(slot);
   ASSERT(Players[slot].guided_obj);
   if (!Players[slot].guided_obj)
     return;
@@ -3405,6 +3411,7 @@ void ReleaseGuidedMissile(int slot) {
 
 // Releases the timeout missile of a passed in player
 void ReleaseUserTimeoutMissile(int slot) {
+  AsPlayer as(slot);
   ASSERT(Players[slot].user_timeout_obj);
   if (!Players[slot].user_timeout_obj)
     return;

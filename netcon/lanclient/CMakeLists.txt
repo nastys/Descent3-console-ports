@@ -7,6 +7,13 @@ add_library(Direct_TCP_IP MODULE ${HEADERS} ${CPPS})
 set_target_properties(Direct_TCP_IP PROPERTIES PREFIX "")
 set_target_properties(Direct_TCP_IP PROPERTIES CXX_VISIBILITY_PRESET "hidden")
 set_target_properties(Direct_TCP_IP PROPERTIES OUTPUT_NAME "Direct TCP~IP")
+if(DREAMCAST)
+  dc_module_entry_points(Direct_TCP_IP DLLMultiInit DLLMultiCall DLLMultiClose DLLMultiInitLogger)
+  set_target_properties(Direct_TCP_IP PROPERTIES SUFFIX ".d3c")
+  # Everything else comes from the main program
+  target_link_libraries(Direct_TCP_IP PRIVATE "$<COMPILE_ONLY:ddio;logger;misc;module;ui>")
+  return()
+endif()
 target_link_libraries(Direct_TCP_IP PRIVATE
   ddio
   inetfile

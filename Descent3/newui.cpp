@@ -297,12 +297,17 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "log.h"
 #include "newui.h"
+#ifdef __DREAMCAST__
+#include "sd_card.h"
+#endif
 #include "game.h"
 #include "renderer.h"
 #include "3d.h"
@@ -628,6 +633,30 @@ void DoWaitPopup(bool enable, const char *message) {
   }
 }
 
+#ifdef __DREAMCAST__
+static bool Saving_notice_open = false;
+
+saving_notice::saving_notice() : saving_notice(DC_HaveSdCard()) {}
+
+saving_notice::saving_notice(bool to_sd_card) {
+  DoWaitPopup(true, to_sd_card ? "Saving...\n\nDon't remove the SD card."
+                               : "Saving...\n\nDon't remove the memory card.");
+  Saving_notice_open = true;
+}
+
+saving_notice::~saving_notice() {
+  Saving_notice_open = false;
+  DoWaitPopup(false);
+}
+
+void saving_notice::DrawAgain() {
+  if (!Saving_notice_open)
+    return;
+  DoUIFrameWithoutInput();
+  rend_Flip();
+}
+#endif
+
 //	puts up a message box with a title and message.
 int DoMessageBox(const char *title, const char *msg, int type, ddgr_color title_color, ddgr_color text_color) {
   newuiMessageBox mbox;
@@ -739,11 +768,20 @@ bool DoEditDialog(const char *title, char *buffer, int buflen, bool showcancel) 
   mbox.Create("", showcancel ? MSGBOX_OKCANCEL : MSGBOX_OK);
 
   sheet = mbox.GetSheet();
-  sheet->NewGroup(nullptr, 0, 25);
+#ifdef __DREAMCAST__
+  constexpr int title_y = -20, edit_y = 7; // room for two lines each
+  sheet->NewGroup(nullptr, 0, 24);
+  sheet->AddText("Up, down: change letter");
+  sheet->NewGroup(nullptr, 0, 34);
+  sheet->AddText("Right: add   Left: erase");
+#else
+  constexpr int title_y = 0, edit_y = 25;
+#endif
+  sheet->NewGroup(nullptr, 0, edit_y);
   edit = sheet->AddEditBox("", buflen, 0, DEFAULT_NEWUID, 0, true);
   strcpy(edit, buffer);
 
-  sheet->NewGroup(nullptr, 0, 0);
+  sheet->NewGroup(nullptr, 0, title_y);
   sheet->AddText(msgbuf);
 
   mbox.Open();
@@ -771,8 +809,68 @@ bool DoEditDialog(const char *title, char *buffer, int buflen, bool showcancel) 
 ///////////////////////////////////////////////////////////////////////////////
 //	large bitmap library
 
+#ifdef __DREAMCAST__
+// Goes through the file row by row, straight to video memory. There often isn't a block of memory for a whole screen.
+static bool LoadLargeBitmapByRows(const char *filename, tLargeBitmap *bmp) {
+  constexpr int PIECE = 128;
+  std::vector<int> pieces;
+  int across = 0, rows = 0;
+  auto finish_pieces = [&]() {
+    for (size_t i = pieces.size() - across; i < pieces.size(); i++) {
+      bm_KeepInVideoMemory(pieces[i]);
+      if (bm_MoveToVideoMemory)
+        bm_MoveToVideoMemory(pieces[i]);
+    }
+  };
+
+  bool room = true;
+  bool ok = bm_ReadRows(filename, [&](int y, const uint16_t *pixels, int w) {
+    if (y % PIECE == 0) {
+      across = (w + PIECE - 1) / PIECE;
+      for (int i = 0; i < across; i++) {
+        pieces.push_back(bm_AllocLateBitmap(PIECE, PIECE));
+        if (pieces.back() >= 0 && bm_data(pieces.back(), 0))
+          bm_ClearBitmap(pieces.back());
+        else
+          room = false;
+      }
+    }
+    if (!room)
+      return;
+    const int *row = &pieces[pieces.size() - across];
+    for (int i = 0; i < across; i++) {
+      memcpy(bm_data(row[i], 0) + (y % PIECE) * PIECE, pixels + i * PIECE,
+             std::min(PIECE, w - i * PIECE) * sizeof(uint16_t));
+    }
+    rows = y + 1;
+    if (rows % PIECE == 0)
+      finish_pieces();
+  });
+  ok = ok && room && rows > 0;
+  if (ok && rows % PIECE != 0)
+    finish_pieces();
+  if (ok)
+    bmp->bm_array = static_cast<int *>(mem_malloc(pieces.size() * sizeof(int)));
+  if (!ok || !bmp->bm_array) {
+    for (int handle : pieces) {
+      if (handle >= 0)
+        bm_FreeBitmap(handle);
+    }
+    return false;
+  }
+  std::copy(pieces.begin(), pieces.end(), bmp->bm_array);
+  bmp->bmps_w = across;
+  bmp->bmps_h = pieces.size() / across;
+  return true;
+}
+#endif
+
 int LoadLargeBitmap(const char *filename, tLargeBitmap *bmp) {
   chunked_bitmap chunk;
+#ifdef __DREAMCAST__
+  if (LoadLargeBitmapByRows(IGNORE_TABLE(filename), bmp))
+    return 1;
+#endif
   int bm_handle = bm_AllocLoadFileBitmap(IGNORE_TABLE(filename), 0);
   if (bm_handle == -1) {
     bmp->bm_array = nullptr;

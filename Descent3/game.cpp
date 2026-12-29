@@ -660,6 +660,7 @@
 #include <sstream>
 #include <filesystem>
 
+#include "split_screen.h"
 #include "args.h"
 #include "cfile.h"
 #include "cinematics.h"
@@ -689,6 +690,11 @@
 #include "slew.h"
 #include "SmallViews.h"
 #include "stringtable.h"
+#ifdef __DREAMCAST__
+#include "vmu_screen.h"
+#include "screenshot.h"
+#include "sd_card.h"
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 //	Variables
@@ -754,6 +760,36 @@ float GetFPS() {
 //	Game Execution
 ///////////////////////////////////////////////////////////////////////////////
 
+#ifdef __DREAMCAST__
+void InitGameScreen(int w, int h);
+
+int Screen_shape = SHAPE_NORMAL;
+
+int DC_GameWindowHeight(int w) {
+  switch (Screen_shape) {
+  case SHAPE_16_9_BARS:
+    return (w * 9 / 16) & ~1;
+  case SHAPE_16_10_BARS:
+    return (w * 10 / 16) & ~1;
+  default:
+    return (w * 3 / 4) & ~1;
+  }
+}
+
+void DC_SetScreenShape(int shape) {
+  if (shape < 0 || shape >= NUM_SCREEN_SHAPES)
+    shape = SHAPE_NORMAL;
+  Screen_shape = shape;
+  // How much wider than high the television shows each pixel
+  g3_SetAspectRatio(shape == SHAPE_16_9_TV ? 4.0f / 3.0f : shape == SHAPE_16_10_TV ? 6.0f / 5.0f : 1.0f);
+  if (GetHUDMode() != HUD_LETTERBOX && Max_window_w > 0) {
+    InitGameScreen(Game_window_w, Game_window_h);
+    ResizeCockpit();
+  }
+  Clear_screen = 4;
+}
+#endif
+
 // Setup the game screen
 void InitGameScreen(int w, int h) {
   if (w > Max_window_w)
@@ -762,6 +798,9 @@ void InitGameScreen(int w, int h) {
     h = Max_window_h;
 
   Game_window_w = w;
+#ifdef __DREAMCAST__
+  h = DC_GameWindowHeight(w);
+#endif
   Game_window_h = h;
 
   Game_window_x = (Max_window_w - Game_window_w) / 2;
@@ -1212,7 +1251,11 @@ void StartFrame(int x, int y, int x2, int y2, bool clear, bool push_on_stack) {
     FramePush(x, y, x2, y2, clear);
   }
 
+#ifdef __DREAMCAST__
+  rend_StartFrame(x + View_origin_x, y + View_origin_y, x2 + View_origin_x, y2 + View_origin_y);
+#else
   rend_StartFrame(x, y, x2, y2);
+#endif
 
   grtext_SetParameters(0, 0, (x2 - x), (y2 - y));
 }
@@ -1234,6 +1277,9 @@ bool GetFrameParameters(int *x1, int *y1, int *x2, int *y2) {
 void EndFrame() {
   //@@Frame_inside = false;
   rend_EndFrame();
+#ifdef __DREAMCAST__
+  DC_UpdateVmuScreens();
+#endif
 
   // pop off frame
   int x1, x2, y1, y2;
@@ -1253,6 +1299,28 @@ void DoScreenshot() {
   StopTime();
 
   // Tell our renderer lib to take a screenshot
+#ifdef __DREAMCAST__
+  if (!DC_HaveSdCard()) {
+    AddHUDMessage("Screenshots need an SD card");
+    StartTime();
+    return;
+  }
+  const std::filesystem::path shots = cf_GetWritableBaseDirectory() / "screenshots";
+  std::error_code error;
+  std::filesystem::create_directories(shots, error);
+  static int number = 1;
+  std::filesystem::path shot;
+  char name[24];
+  do {
+    snprintf(name, sizeof(name), "shot%03d.png", number++);
+    shot = shots / name;
+  } while (std::filesystem::exists(shot, error) && number < 10000);
+  if (DC_SaveScreenshot(PATH_TO_CSTR(shot)) && DC_SyncSdCard())
+    AddHUDMessage(TXT_SCRNSHT, name);
+  else
+    AddHUDMessage(TXT_ERRSCRNSHT);
+  StartTime();
+#else
   auto screenshot = rend_Screenshot();
 
   if (!screenshot || screenshot->getData() == nullptr) {
@@ -1282,4 +1350,5 @@ void DoScreenshot() {
   }
 
   StartTime();
+#endif
 }

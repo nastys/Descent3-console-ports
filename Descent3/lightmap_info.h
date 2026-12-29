@@ -41,6 +41,8 @@
 
 #include <cstdint>
 #include "vecmat.h"
+#include "packed_normal.h"
+#include "paged_array.h"
 
 #define BAD_LMI_INDEX 65535
 
@@ -53,6 +55,18 @@
 #define LMI_EXTERNAL_ROOM 5
 #define LMI_EXTERNAL_ROOM_OBJECT 6
 
+#ifdef __DREAMCAST__
+struct lightmap_info {
+  uint16_t lm_handle;
+  uint16_t dynamic;
+  uint8_t width, height, x1, y1;
+  uint8_t used;
+  uint8_t type; // see LMI_types above
+  uint8_t xspacing, yspacing;
+  static constexpr int16_t spec_map = -1;
+};
+
+#else
 struct lightmap_info {
   uint8_t xspacing, yspacing;
   uint16_t lm_handle;
@@ -65,8 +79,23 @@ struct lightmap_info {
 
   uint8_t type; // see LMI_types above
 };
+#endif
 
+#ifdef __DREAMCAST__
+extern paged_array<lightmap_info, 65534, 8> LightmapInfo; // MAX_LIGHTMAP_INFOS
+inline bool LightmapInfoAllocated() { return true; }
+#else
 extern lightmap_info *LightmapInfo;
+inline bool LightmapInfoAllocated() { return LightmapInfo != nullptr; }
+#endif
+#ifdef __DREAMCAST__
+// The same as LightmapInfo[handle].lm_handle. Drawing needs only that, and this is a lot smaller than all of the infos.
+extern uint16_t Lmi_lightmaps[];
+inline int LightmapOf(int handle) { return Lmi_lightmaps[handle]; }
+#else
+inline int LightmapOf(int handle) { return LightmapInfo[handle].lm_handle; }
+#endif
+void SetLightmapOf(int handle, uint16_t lm_handle);
 extern int Num_of_lightmap_info;
 extern int Num_lightmap_infos_read;
 

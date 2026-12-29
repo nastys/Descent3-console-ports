@@ -301,6 +301,7 @@
 #include "object_external_struct.h"
 #include "polymodel_external.h"
 #include "vecmat.h"
+#include "paged_array.h"
 
 #define PM_COMPATIBLE_VERSION 1807
 #define PM_OBJFILE_VERSION 2300
@@ -311,7 +312,11 @@
 #define SOF_MONITOR_MASK 0x0ff0 // mask for monitors
 
 extern int Num_poly_models;
+#ifdef __DREAMCAST__
+extern paged_array<poly_model, MAX_POLY_MODELS> Poly_models;
+#else
 extern poly_model Poly_models[];
+#endif
 
 extern int Polymodel_use_effect;
 extern polymodel_effect Polymodel_effect;
@@ -324,7 +329,11 @@ extern vector *Polymodel_light_direction, Polymodel_fog_portal_vert, Polymodel_f
 extern lightmap_object *Polylighting_lightmap_object;
 
 extern vector Interp_pos_instance_vec;
+#ifdef __DREAMCAST__
+extern g3Point *Robot_points; // as many as the largest submodel needs
+#else
 extern g3Point Robot_points[];
+#endif
 
 // Flag to draw an outline around the faces
 extern bool Polymodel_outline_mode;

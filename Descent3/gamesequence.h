@@ -171,4 +171,9 @@ inline void SetGameState(tGameState state) { Game_state = state; }
 
 inline tGameState GetGameState() { return Game_state; }
 
+#ifdef __DREAMCAST__
+extern int DC_First_ship; // the ship chosen for the next new game, or -1
+extern bool DC_Keep_ship; // the briefing of its first level doesn't ask for the ship again
+#endif
+
 #endif

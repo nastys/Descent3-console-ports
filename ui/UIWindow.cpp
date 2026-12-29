@@ -149,6 +149,9 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
+#include <cmath>
+
 #include "UIlib.h"
 #include "Macros.h"
 #include "log.h"
@@ -297,6 +300,12 @@ void UIWindow::LockKeyFocusOnGadget(UIGadget *gadget) {}
 //		sets focus on a control
 //			m_GadgetCur is gadget in focus.
 
+#ifdef __DREAMCAST__
+// Some windows have a hot spot of a pixel only for its key
+static bool IsVisible(const UIGadget *g) { return g->W() > 1 && g->H() > 1; }
+
+#endif
+
 int UIWindow::Process() {
   ASSERT(IsCreated());
   bool no_process = false; // don't do input for disabled gadgets.
@@ -311,7 +320,11 @@ int UIWindow::Process() {
         if (CHECK_FLAG(gadget->GetFlags(), UIF_GROUP_START)) {
           in_group = true;
         }
+#ifdef __DREAMCAST__
+        if (!gadget->IsDisabled() && !CHECK_FLAG(gadget->GetFlags(), UIF_SLAVE) && IsVisible(gadget)) {
+#else
         if (!gadget->IsDisabled() && !CHECK_FLAG(gadget->GetFlags(), UIF_SLAVE)) {
+#endif
           if (m_GadgetCur) {
             m_GadgetCur->LostFocus();
           }
@@ -334,8 +347,34 @@ int UIWindow::Process() {
   UI_output.gadget = nullptr;
   UI_output.id = -1;
 
+#ifdef __DREAMCAST__
+  // Everything has to work with a D-pad, so arrow keys move to the next gadget unless the current one uses them
+  bool key_taken = false;
+  if (!m_LockedGadget && m_GadgetCur && UI_input.b1_status == 0 &&
+      (UI_input.key_status == UIKEY_PRESSED || UI_input.key_status == UIKEY_CLICKED)) {
+    const int key = UI_input.key;
+    UIGadget *back;
+    if (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT) {
+      if (!m_GadgetCur->UsesArrow(key)) {
+        key_taken = true;
+        if (TrapKey(key))
+          MoveFocus(key);
+      }
+    } else if (key == KEY_ESC && UI_input.key_first_press && !m_HoldHotkeys && (back = BackTarget()) != nullptr &&
+               back != m_GadgetCur) {
+      key_taken = true;
+      TrapKey(key);
+      SetFocusOnGadget(back);
+    }
+    if (key_taken && UI_input.key_status == UIKEY_CLICKED)
+      UntrapKey(key);
+  }
+#else
+  constexpr bool key_taken = false;
+#endif
+
   // we can do focus processing if no one gadget has locked the keyboard, mouse focus.
-  if (!m_LockedGadget) {
+  if (!m_LockedGadget && !key_taken) {
     UIGadget *test_gadget = nullptr;
     if (UI_input.b1_status == UIMSEBTN_PRESSED || UI_input.b1_status == UIMSEBTN_CLICKED) {
       // start from top most gadget down for mouse focus check.
@@ -408,7 +447,7 @@ int UIWindow::Process() {
       if (m_GadgetCur->m_CurrentSlave) {
         m_GadgetCur->m_CurrentSlave->Process(false, true);
       }
-      m_GadgetCur->Process(true, m_GadgetCur->m_CurrentSlave ? false : true);
+      m_GadgetCur->Process(!key_taken, m_GadgetCur->m_CurrentSlave ? false : true);
     }
   }
 
@@ -477,6 +516,7 @@ void UIWindow::OnKeyDown(int key) {
     } while (gadget != start_gadget);
   }
 
+#ifndef __DREAMCAST__ // where MoveFocus() does this
   // handle direction keys only in a group
   if (m_CurGadgetInGroup) {
 
@@ -520,6 +560,8 @@ void UIWindow::OnKeyDown(int key) {
     }
   }
 
+#endif
+
   //	determine if any hotkey was pressed
   if (!m_HoldHotkeys) {
     int i;
@@ -550,6 +592,47 @@ void UIWindow::OnKeyDown(int key) {
 
 // behavior when key is released.
 void UIWindow::OnKeyUp(int key) {}
+
+#ifdef __DREAMCAST__
+// Finds the gadget which is the nearest in a direction. Being out of line counts for more than being far away.
+void UIWindow::MoveFocus(int key) {
+  const bool vertical = key == KEY_UP || key == KEY_DOWN;
+  const bool backwards = key == KEY_UP || key == KEY_LEFT;
+  struct Span {
+    int start, end;
+  };
+  // Along the direction, going forwards, and across it
+  auto along = [&](const UIGadget *g) {
+    Span s = vertical ? Span{g->Y(), g->Y() + g->H()} : Span{g->X(), g->X() + g->W()};
+    return backwards ? Span{-s.end, -s.start} : s;
+  };
+  auto across = [&](const UIGadget *g) {
+    return vertical ? Span{g->X(), g->X() + g->W()} : Span{g->Y(), g->Y() + g->H()};
+  };
+
+  const Span from = along(m_GadgetCur), from_across = across(m_GadgetCur);
+  UIGadget *best = nullptr;
+  int best_distance = 0;
+  for (UIGadget *g = m_GadgetHead; g; g = g->m_Next) {
+    if (g == m_GadgetCur || g->IsDisabled() || CHECK_FLAG(g->GetFlags(), UIF_SLAVE) || !IsVisible(g))
+      continue;
+    const Span to = along(g), to_across = across(g);
+    // Things next to each other often overlap by a pixel or two
+    if (to.start <= from.start || to.start + to.end <= from.start + from.end)
+      continue;
+    const int gap = std::max(to.start - from.end, 0);
+    const int offset = std::max({to_across.start - from_across.end, from_across.start - to_across.end, 0});
+    const int skew = std::abs((to_across.start + to_across.end) - (from_across.start + from_across.end)) / 8;
+    const int distance = gap + offset * 4 + skew;
+    if (!best || distance < best_distance) {
+      best = g;
+      best_distance = distance;
+    }
+  }
+  if (best)
+    SetFocusOnGadget(best->EntryPoint());
+}
+#endif
 
 //	redraw all gadgets
 void UIWindow::Render() {
@@ -587,6 +670,20 @@ void UIWindow::Render() {
   }
 
   UITextItem::SetSaturationFactor(0);
+
+#ifdef __DREAMCAST__
+  // Without a pointer, this is what shows where one is
+  if (m_GadgetCur && ui_HasInput(this) && !m_GadgetCur->IsDisabled() && !m_GadgetCur->MarksFocus()) {
+    const int l = std::max(m_X + m_GadgetCur->X() - 3, 0), t = std::max(m_Y + m_GadgetCur->Y() - 3, 0);
+    const int r = std::min(m_X + m_GadgetCur->X() + m_GadgetCur->W() + 3, UI_screen_width);
+    const int b = std::min(m_Y + m_GadgetCur->Y() + m_GadgetCur->H() + 3, UI_screen_height);
+    const float phase = UI_TIME() * 2.0f - std::floor(UI_TIME() * 2.0f);
+    const int level = 130 + (int)(250 * std::fabs(phase - 0.5f));
+    ui_StartDraw(l, t, r, b);
+    ui_DrawBox(GR_RGB(level / 4, level, level / 4), 0, 0, r - l, b - t);
+    ui_EndDraw();
+  }
+#endif
 
 // draw ugly looking focus box around current gadget.
 #if 0

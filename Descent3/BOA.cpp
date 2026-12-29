@@ -121,6 +121,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #ifdef EDITOR
 #include "editor\d3edit.h"
@@ -169,8 +170,29 @@ static const uint8_t bbf_lookup[27] = {(0),
                                      (0x08 | 0x04 | 0x10),
                                      (0x08 | 0x10 | 0x20)};
 
+#ifdef __DREAMCAST__
+boa_table BOA_Array;
+float (*BOA_cost_array)[MAX_PATH_PORTALS];
+
+void boa_table::Resize(int new_size) {
+  if (new_size != size) {
+    if (data)
+      mem_free(data);
+    if (BOA_cost_array)
+      mem_free(BOA_cost_array);
+    size = new_size;
+    data = mem_rmalloc<uint16_t>(size * size);
+    BOA_cost_array = static_cast<float(*)[MAX_PATH_PORTALS]>(mem_malloc(size * sizeof(*BOA_cost_array)));
+    if (!data || !BOA_cost_array)
+      Error("Out of memory for paths between rooms");
+  }
+  memset(data, 0, size * size * sizeof(uint16_t));
+  memset(BOA_cost_array, 0, size * sizeof(*BOA_cost_array));
+}
+#else
 uint16_t BOA_Array[MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS][MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS];
 float BOA_cost_array[MAX_ROOMS + MAX_BOA_TERRAIN_REGIONS][MAX_PATH_PORTALS];
+#endif
 int BOA_mine_checksum = 0;
 int BOA_vis_checksum = 0; // this checksum is for the VIS bit of the boa array
 bool BOA_vis_valid = 0;   // Is the vis table up to date and valid to use?
@@ -651,8 +673,8 @@ void compute_mine_info() {
 void add_terrain_cell(int cell, int t_region, char *checked) {
   int depth = 0;
   int i;
-  uint16_t stack[TERRAIN_WIDTH * TERRAIN_DEPTH];
-  char on_stack[TERRAIN_WIDTH * TERRAIN_DEPTH];
+  std::vector<uint16_t> stack(TERRAIN_WIDTH * TERRAIN_DEPTH); // too large for the stack of some systems
+  std::vector<char> on_stack(TERRAIN_WIDTH * TERRAIN_DEPTH);
 
   for (i = 0; i < TERRAIN_WIDTH * TERRAIN_DEPTH; i++)
     on_stack[i] = false;
@@ -703,7 +725,7 @@ void compute_terrain_region_info() {
   int i;
   bool done = false;
   bool f_warning = false;
-  char checked[TERRAIN_WIDTH * TERRAIN_DEPTH];
+  std::vector<char> checked(TERRAIN_WIDTH * TERRAIN_DEPTH);
 
   for (i = 0; i < TERRAIN_WIDTH * TERRAIN_DEPTH; i++) {
     Terrain_seg[i].flags &= (~TFM_REGION_MASK);
@@ -749,7 +771,7 @@ void compute_terrain_region_info() {
     }
 
     if (!done) {
-      add_terrain_cell(first_free, t_region, checked);
+      add_terrain_cell(first_free, t_region, checked.data());
       t_region++;
     }
   }
@@ -1201,6 +1223,14 @@ int BOAGetMineChecksum() {
   int i, t, k;
   int total = 0;
 
+#ifdef __DREAMCAST__
+  // This is only for finding out whether the tables in the level's file are up to date. All of the retail levels' tables
+  // are, except for those of Mercenary's third level, which differs a little from the one they were made for. Making them
+  // again would take minutes, and even looking at all vertices is slow in a level that doesn't fit in real memory.
+  if (BOA_mine_checksum)
+    return BOA_mine_checksum;
+#endif
+
   for (i = 0; i <= Highest_room_index; i++) {
     room *rp = &Rooms[i];
 
@@ -1403,7 +1433,7 @@ void ComputeBOAVisFaceUpperLeft(room *rp, face *fp, vector *upper_left, float *x
 
   // Make the orientation matrix
   // Reverse the normal because we're looking "at" the face, not from it
-  fvec = -fp->normal;
+  fvec = -vector(fp->normal);
 
   vm_VectorToMatrix(&face_matrix, &fvec, nullptr, nullptr);
   // Make the transformation matrix
@@ -1707,7 +1737,7 @@ void MakeBOAVisTable(bool from_lighting) {
           src_vertp[j] = &src_verts[j];
         }
 
-        vector fvec = -src_fp->normal;
+        vector fvec = -vector(src_fp->normal);
         vm_VectorToMatrix(&src_matrix, &fvec, nullptr, nullptr);
 
         ComputeBOAVisFaceUpperLeft(rp, src_fp, &src_upper_left, &src_width, &src_height, &src_center);
@@ -1740,7 +1770,7 @@ void MakeBOAVisTable(bool from_lighting) {
             dest_vertp[tj] = &dest_verts[tj];
           }
 
-          fvec = -dest_fp->normal;
+          fvec = -vector(dest_fp->normal);
           vm_VectorToMatrix(&dest_matrix, &fvec, nullptr, nullptr);
 
           ComputeBOAVisFaceUpperLeft(&Rooms[check_room], dest_fp, &dest_upper_left, &dest_width, &dest_height,
@@ -1789,7 +1819,7 @@ void MakeBOAVisTable(bool from_lighting) {
                   if (vm_Dot3Product(subvec, src_fp->normal) > 0.0f)
                     continue;
                   /*subvec=src2-dest_vector;
-                  if (subvec * dest_fp->normal>0)
+                  if (subvec * vector(dest_fp->normal)>0)
                           continue;*/
 
                   if ((check_point_to_face(&dest_vector, &dest_fp->normal, dest_fp->num_verts, dest_vertp)))
@@ -2045,6 +2075,9 @@ void MakeBOA(void) {
   BOA_ComputePathPoints();
   LOG_DEBUG << "  Done computing path points.";
 
+#ifdef __DREAMCAST__
+  BOA_Array.Resize(Highest_room_index + 2 + MAX_BOA_TERRAIN_REGIONS);
+#endif
   clear_BOA();
   compute_costs();
 
@@ -2117,6 +2150,22 @@ static int face_sort_func2(const int16_t *a, const int16_t *b) {
 
 #define MAX_REGIONS_PER_ROOM 200
 
+static float GetAxis(const vector &v, int axis) { return axis == 0 ? v.x() : axis == 1 ? v.y() : v.z(); }
+
+#ifdef __DREAMCAST__
+void StorePortalExtents() {
+  for (int i = 0; i <= Highest_room_index; i++) {
+    if (!Rooms[i].used)
+      continue;
+    for (int j = 0; j < Rooms[i].num_portals; j++) {
+      portal &p = Rooms[i].portals[j];
+      p.min_xyz = Rooms[i].faces[p.portal_face].min_xyz;
+      p.max_xyz = Rooms[i].faces[p.portal_face].max_xyz;
+    }
+  }
+}
+#endif
+
 void ComputeAABB(bool f_full) {
   int i;
   int j;
@@ -2132,6 +2181,14 @@ void ComputeAABB(bool f_full) {
   } else {
     for (i = 0; i < MAX_ROOMS; i++) {
       if (Rooms[i].used) {
+#ifdef __DREAMCAST__
+        // The checksums in the levels' files don't quite match, as they were rounded differently, but their data is right.
+        // Making it again took a large part of the loading time.
+        if (BOA_AABB_ROOM_checksum[i] != 0) {
+          computed_room_check[i] = BOA_AABB_ROOM_checksum[i];
+          continue;
+        }
+#endif
         computed_room_check[i] = BOAGetRoomChecksum(i);
       } else {
         BOA_AABB_ROOM_checksum[i] = computed_room_check[i] = 0;
@@ -2382,8 +2439,11 @@ void ComputeAABB(bool f_full) {
       }
     }
 
+    // Rooms don't depend on each other here, so finish one before starting the next. The lists of a room have space for
+    // all of its faces in every region until the end, which takes many megabytes for a whole level.
+    for (int cur_room = 0; cur_room <= Highest_room_index; cur_room++) {
     // Breaks up the main shell by cube and pushes faces into the appropriate region list
-    for (i = 0; i <= Highest_room_index; i++) {
+    for (i = cur_room; i <= cur_room; i++) {
       if (Rooms[i].used) {
         int x;
         Current_sort_room = i;
@@ -2630,21 +2690,8 @@ void ComputeAABB(bool f_full) {
       }
     }
 
-    mem_free(num_structs_per_room);
-    for (i = 0; i <= Highest_room_index; i++) {
-      if (Rooms[i].used) {
-        if (BOA_AABB_ROOM_checksum[i] != 0 && BOA_AABB_ROOM_checksum[i] == computed_room_check[i])
-          continue;
-
-        mem_free(r_struct_list[i]);
-      }
-    }
-    mem_free(r_struct_list);
-    num_structs_per_room = nullptr;
-    r_struct_list = nullptr;
-
     // Finds the min/max of each region
-    for (i = 0; i <= Highest_room_index; i++) {
+    for (i = cur_room; i <= cur_room; i++) {
       if (Rooms[i].used) {
         room *rp = &Rooms[i];
 
@@ -2681,7 +2728,7 @@ void ComputeAABB(bool f_full) {
     }
 
     // Remove unnecessary groups
-    for (count = 0; count <= Highest_room_index; count++) {
+    for (count = cur_room; count <= cur_room; count++) {
       if (Rooms[count].used) {
         if (BOA_AABB_ROOM_checksum[count] != 0 && BOA_AABB_ROOM_checksum[count] == computed_room_check[count])
           continue;
@@ -2709,7 +2756,7 @@ void ComputeAABB(bool f_full) {
     }
 
     // Sub-divide structures
-    for (i = 0; i <= Highest_room_index; i++) {
+    for (i = cur_room; i <= cur_room; i++) {
       if (Rooms[i].used) {
         room *rp = &Rooms[i];
         int original_bbf_regions = rp->num_bbf_regions;
@@ -2736,9 +2783,9 @@ void ComputeAABB(bool f_full) {
               float val = ((float *)&split)[sp];
 
               for (count = 0; count < rp->num_bbf[j]; count++) {
-                if (((float *)(&rp->faces[rp->bbf_list[j][count]].max_xyz))[sp] <= val)
+                if (GetAxis(rp->faces[rp->bbf_list[j][count]].max_xyz, sp) <= val)
                   gel = 2;
-                else if (((float *)(&rp->faces[rp->bbf_list[j][count]].min_xyz))[sp] >= val)
+                else if (GetAxis(rp->faces[rp->bbf_list[j][count]].min_xyz, sp) >= val)
                   gel = 0;
                 else
                   gel = 1;
@@ -2773,7 +2820,7 @@ void ComputeAABB(bool f_full) {
               for (count = 0; count < rp->num_bbf[j]; count++) {
                 float val = ((float *)&split)[sp];
 
-                if (((float *)(&rp->faces[rp->bbf_list[j][count]].max_xyz))[sp] <= val) {
+                if (GetAxis(rp->faces[rp->bbf_list[j][count]].max_xyz, sp) <= val) {
                   rp->bbf_list[rp->num_bbf_regions][rp->num_bbf[rp->num_bbf_regions]++] = rp->bbf_list[j][count];
 
                   int t;
@@ -2783,7 +2830,7 @@ void ComputeAABB(bool f_full) {
 
                   rp->num_bbf[j]--;
                   count--;
-                } else if (((float *)(&rp->faces[rp->bbf_list[j][count]].min_xyz))[sp] >= val) {
+                } else if (GetAxis(rp->faces[rp->bbf_list[j][count]].min_xyz, sp) >= val) {
                   rp->bbf_list[rp->num_bbf_regions + 1][rp->num_bbf[rp->num_bbf_regions + 1]++] =
                       rp->bbf_list[j][count];
 
@@ -2805,7 +2852,7 @@ void ComputeAABB(bool f_full) {
     }
 
     // Remove unnecessary groups
-    for (count = 0; count <= Highest_room_index; count++) {
+    for (count = cur_room; count <= cur_room; count++) {
       if (Rooms[count].used) {
         if (BOA_AABB_ROOM_checksum[count] != 0 && BOA_AABB_ROOM_checksum[count] == computed_room_check[count])
           continue;
@@ -2833,7 +2880,7 @@ void ComputeAABB(bool f_full) {
     }
 
     // Finds the min/max of each region
-    for (i = 0; i <= Highest_room_index; i++) {
+    for (i = cur_room; i <= cur_room; i++) {
       if (Rooms[i].used) {
         room *rp = &Rooms[i];
 
@@ -2870,7 +2917,7 @@ void ComputeAABB(bool f_full) {
     }
 
     // Remaps all the regions to their best sectors
-    for (i = 0; i <= Highest_room_index; i++) {
+    for (i = cur_room; i <= cur_room; i++) {
       if (Rooms[i].used) {
         room *rp = &Rooms[i];
         vector min_xyz = rp->bbf_min_xyz;
@@ -2926,7 +2973,7 @@ void ComputeAABB(bool f_full) {
 
     // Reallocate remaining data structures
     // Remove extra slots
-    for (count = 0; count <= Highest_room_index; count++) {
+    for (count = cur_room; count <= cur_room; count++) {
       if (Rooms[count].used) {
         room *rp = &Rooms[count];
         if (BOA_AABB_ROOM_checksum[count] != 0 && BOA_AABB_ROOM_checksum[count] == computed_room_check[count])
@@ -2947,6 +2994,20 @@ void ComputeAABB(bool f_full) {
             (uint8_t *)mem_realloc(rp->bbf_list_sector, rp->num_bbf_regions * sizeof(uint8_t));
       }
     }
+    }
+
+    mem_free(num_structs_per_room);
+    for (i = 0; i <= Highest_room_index; i++) {
+      if (Rooms[i].used) {
+        if (BOA_AABB_ROOM_checksum[i] != 0 && BOA_AABB_ROOM_checksum[i] == computed_room_check[i])
+          continue;
+
+        mem_free(r_struct_list[i]);
+      }
+    }
+    mem_free(r_struct_list);
+    num_structs_per_room = nullptr;
+    r_struct_list = nullptr;
 
     //	// Print out remaining groups
     //	for(count = 0; count <= Highest_room_index; count++)
@@ -3010,6 +3071,9 @@ void ComputeAABB(bool f_full) {
       if (Objects[i].type == OBJ_ROOM) {
         Objects[i].min_xyz = Rooms[Objects[i].id].min_xyz;
         Objects[i].max_xyz = Rooms[Objects[i].id].max_xyz;
+#ifdef __DREAMCAST__
+        ObjUpdateSummary(i);
+#endif
       } else {
         ObjSetAABB(&Objects[i]);
         ObjSetOrient(&Objects[i], &Objects[i].orient);
@@ -3018,4 +3082,7 @@ void ComputeAABB(bool f_full) {
   }
 
   LOG_DEBUG << "Done Computing AABB's.";
+#ifdef __DREAMCAST__
+  StorePortalExtents();
+#endif
 }

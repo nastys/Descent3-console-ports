@@ -37,7 +37,11 @@ struct cvar_entry {
   int16_t permissions;
 };
 
+#ifdef __DREAMCAST__
+inline constexpr bool Dedicated_server = false;
+#else
 extern bool Dedicated_server;
+#endif
 
 // Sets the value for a cvar INT type
 void SetCVarInt(int index, int val);

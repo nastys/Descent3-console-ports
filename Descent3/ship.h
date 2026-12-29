@@ -119,7 +119,11 @@
 #include "robotfirestruct.h"
 #include "player.h"
 
+#ifdef __DREAMCAST__
+#define MAX_SHIPS 10 // the game and its expansion have fewer than half of this
+#else
 #define MAX_SHIPS 30
+#endif
 
 // #ifdef DEMO //Demo2 will use GL
 // #define DEFAULT_SHIP "Pyro-SE"

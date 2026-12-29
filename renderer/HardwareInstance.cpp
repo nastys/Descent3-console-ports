@@ -20,6 +20,9 @@
 
 #include "3d.h"
 #include "HardwareInternal.h"
+#ifdef __DREAMCAST__
+#include "HardwareSH4.h"
+#endif
 #include "pserror.h"
 
 struct InstanceContext {
@@ -27,6 +30,9 @@ struct InstanceContext {
   matrix m_unscaledMatrix; // unscaled matrix
   vector m_viewPosition;   // position
   float m_modelView[4][4]; // model/view transform
+#ifdef __DREAMCAST__
+  uint32_t m_matrixId;
+#endif
 };
 
 #define MAX_INSTANCE_DEPTH 30
@@ -42,6 +48,10 @@ void g3_StartInstanceMatrix(vector *pos, matrix *orient) {
   sInstanceStack[sInstanceDepth].m_viewPosition = View_position;
   sInstanceStack[sInstanceDepth].m_unscaledMatrix = Unscaled_matrix;
   memcpy(sInstanceStack[sInstanceDepth].m_modelView, gTransformModelView, sizeof(gTransformModelView));
+#ifdef __DREAMCAST__
+  sInstanceStack[sInstanceDepth].m_matrixId = SH4_Matrix_id;
+  SH4_NewMatrix();
+#endif
   ++sInstanceDepth;
 
   // step 1: subtract object position from view position
@@ -87,6 +97,9 @@ void g3_DoneInstance() {
   View_position = sInstanceStack[sInstanceDepth].m_viewPosition;
   View_matrix = sInstanceStack[sInstanceDepth].m_viewMatrix;
   Unscaled_matrix = sInstanceStack[sInstanceDepth].m_unscaledMatrix;
+#ifdef __DREAMCAST__
+  SH4_Matrix_id = sInstanceStack[sInstanceDepth].m_matrixId;
+#endif
   memcpy(gTransformModelView, sInstanceStack[sInstanceDepth].m_modelView, sizeof(gTransformModelView));
   g3_UpdateFullTransform();
 }

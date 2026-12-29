@@ -106,6 +106,14 @@ bool ddio_FileDiff(const std::filesystem::path &path1, const std::filesystem::pa
 int ddio_GetFileLength(FILE *filePtr) {
   int size = -1;
   if (filePtr) {
+#ifdef __DREAMCAST__
+    // Not all of them have a file number there
+    const long position = ftell(filePtr);
+    fseek(filePtr, 0, SEEK_END);
+    size = ftell(filePtr);
+    fseek(filePtr, position, SEEK_SET);
+    return size;
+#endif
     int filedes = fileno(filePtr);
     struct stat info;
 
@@ -204,8 +212,10 @@ void ddio_CopyFileTime(const std::filesystem::path &dest, const std::filesystem:
   bbuf.actime = abuf.st_atime;
   bbuf.modtime = abuf.st_mtime;
 
+#ifndef __DREAMCAST__ // not supported
   if (utime(PATH_TO_CSTR(dest), &bbuf))
     Int3();
+#endif
 }
 
 // deletes a file.  Returns 1 if successful, 0 on failure
@@ -267,6 +277,9 @@ int ddio_GetFileSysRoots(char **roots, int max_roots) {
 }
 
 bool ddio_CheckProcess(int pid) {
+#ifdef __DREAMCAST__
+  return pid == getpid(); // there is only one
+#else
   if (kill(pid, 0) == -1) {
     /* some other error, log it */
     LOG_WARNING_IF(errno != ESRCH).printf("Error sending signal to PID for lock check (%d)", pid);
@@ -275,6 +288,7 @@ bool ddio_CheckProcess(int pid) {
     /* process exists */
     return true;
   }
+#endif
 }
 
 int ddio_GetPID() {

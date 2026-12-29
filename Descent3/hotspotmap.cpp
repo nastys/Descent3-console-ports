@@ -802,6 +802,13 @@ void makecorner(int corner_bmp, int back_bmp, const char *tmap, int l, int t, in
 
   awidth = r - l;
   bm_ClearBitmap(corner_bmp);
+  if (back_bmp < 0) {
+    // Only mark the pixels that are to be filled in
+    uint16_t *data = bm_data(corner_bmp, 0);
+    for (int i = 0; i < awidth * (b - t); i++)
+      data[i] = tmap[i] ? NEW_TRANSPARENT_COLOR : OPAQUE_FLAG;
+    return;
+  }
   backdata = (int16_t *)bm_data(back_bmp, 0);
   back_rowsize = bm_rowsize(back_bmp, 0);
   cornerdata = (int16_t *)bm_data(corner_bmp, 0);

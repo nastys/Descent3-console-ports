@@ -71,4 +71,10 @@ inline char *_strupr(char *string) {
 
 #endif
 
+// Whether two names are the same apart from case. Faster than stricmp() for finding one among many.
+inline bool SameName(const char *a, const char *b) {
+  constexpr char CASE = 'a' - 'A'; // the bit which differs
+  return ((*a ^ *b) & ~CASE) == 0 && stricmp(a, b) == 0;
+}
+
 #endif

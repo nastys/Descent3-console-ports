@@ -317,6 +317,7 @@
 #ifdef NEWEDITOR
 #include "..\neweditor\ned_Object.h"
 #include "..\neweditor\ned_Tablefile.h"
+#include "paged_array.h"
 #endif
 
 // max sizes for inventory information in the objinfo
@@ -372,13 +373,26 @@ extern const char * const Anim_state_names[];
 struct anim_entry {
   int16_t from, to;
   float spc;
+#ifdef __DREAMCAST__
+  int16_t anim_sound_index;
+#else
   int anim_sound_index;
+#endif
   uint8_t used;
 };
 
 struct anim_elem {
   anim_entry elem[NUM_ANIMS_PER_CLASS];
 };
+
+#ifdef __DREAMCAST__
+// Object types share these when they are the same, which most are. Use SetAnim() or AnimForWriting() to change them.
+struct anim_class {
+  const anim_entry *elem;
+};
+#else
+using anim_class = anim_elem;
+#endif
 
 #define MAX_DSPEW_TYPES 2
 #define DSF_ONLY_IF_PLAYER_HAS_OBJ_1 1
@@ -502,6 +516,10 @@ struct object_info {
   death_info death_types[MAX_DEATH_TYPES];    // the ways this object can die
   uint8_t death_probabilities[MAX_DEATH_TYPES]; // how likely each death is, from 0-100 (percent)
 
+  uint8_t num_static_wb; // how many weapon batteries static_wb has
+
+  // The three pointers have to stay last, see mng_AssignGenericPageToObjInfo()
+
   // Valid for AI objects only
   t_ai_info *ai_info; // the AI info for this obj type
 
@@ -510,13 +528,34 @@ struct object_info {
   //	otype_wb_info static_wb[MAX_WBS_PER_OBJ];
 
   // Valid for polygon model objects only
-  anim_elem *anim; // which anim states are active
+  anim_class *anim; // which anim states are active
   //	anim_elem		anim[NUM_MOVEMENT_CLASSES];	// which anim states are active
 
 };
 
+// The entries of a movement class of an object type that has them
+#ifdef __DREAMCAST__
+anim_entry *AnimForWriting(object_info *info, int movement_class);
+void SetAnim(object_info *info, int movement_class, const anim_entry *entries);
+#else
+inline anim_entry *AnimForWriting(object_info *info, int movement_class) { return info->anim[movement_class].elem; }
+#endif
+
 // The big array of object info
+#ifdef __DREAMCAST__
+inline void InitUnusedObjectInfo(object_info &info) {
+  info.type = OBJ_NONE;
+  info.multi_allowed = 1;
+}
+extern paged_array<object_info, MAX_OBJECT_IDS, 5, InitUnusedObjectInfo> Object_info;
+#else
 extern object_info Object_info[];
+#endif
+
+// Changes how many weapon batteries an object type has memory for. New ones have default settings.
+void ResizeStaticWeapons(object_info *info, int count);
+// Leaves out the unused batteries at the end, of which there tend to be about 20
+void TrimStaticWeapons(object_info *info);
 
 #endif
 

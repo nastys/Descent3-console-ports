@@ -561,6 +561,7 @@
 #include <algorithm>
 #include <memory.h>
 
+#include "split_screen.h"
 #include "damage.h"
 #include "object.h"
 #include "objinfo.h"
@@ -677,6 +678,7 @@ void DoDamageEffect(int eventnum, void *data) {
 
 // Decreases a players shields
 void DecreasePlayerShields(int slot, float damage) {
+  AsPlayer as(slot);
   object *playerobj = &Objects[Players[slot].objnum];
   playerobj->shields -= damage;
   Players[slot].damage_magnitude += damage;
@@ -710,6 +712,7 @@ void DoEDrainEffect(int eventnum, void *data) {
 
 // Decreases a players shields
 void DecreasePlayerEnergy(int slot, float energy) {
+  AsPlayer as(slot);
   Players[slot].energy -= energy;
   Players[slot].edrain_magnitude += energy;
 
@@ -758,6 +761,7 @@ void PlayPlayerInvulnerabilitySound(object *playerobj) {
 // Kills the player
 // weapon_id can be -1 for no weapon
 void KillPlayer(object *playerobj, object *killer, float damage_amount, int weapon_id) {
+  AsPlayer as(playerobj);
   // Save the killer
   Players[playerobj->id].killer_objnum = killer ? OBJNUM(killer) : 0;
 
@@ -806,6 +810,7 @@ void KillPlayer(object *playerobj, object *killer, float damage_amount, int weap
 //	invunerability
 bool ApplyDamageToPlayer(object *playerobj, object *killer, int damage_type, float damage_amount, int server_says,
                          int weapon_id, bool playsound) {
+  AsPlayer as(playerobj);
   if (!playerobj || playerobj->type != OBJ_PLAYER) {
     // bail it's not a player (no damage should be applied to ghosts or observer's either
     return false;
@@ -845,6 +850,10 @@ bool ApplyDamageToPlayer(object *playerobj, object *killer, int damage_type, flo
       damage_amount *= Ships[Players[playerobj->id].ship_index].armor_scalar;
 
       DecreasePlayerShields(playerobj->id, damage_amount);
+#ifdef __DREAMCAST__
+      if (playerobj == Player_object)
+        DoForceForDamage(damage_amount);
+#endif
 
       if (damage_amount > 0 && playsound)
         PlayPlayerDamageSound(playerobj, damage_type);
@@ -898,6 +907,10 @@ bool ApplyDamageToPlayer(object *playerobj, object *killer, int damage_type, flo
         }
 
         DecreasePlayerShields(playerobj->id, damage_amount);
+#ifdef __DREAMCAST__
+        if (playerobj == Player_object)
+          DoForceForDamage(damage_amount);
+#endif
         if (damage_amount > 0 && playsound)
           PlayPlayerDamageSound(playerobj, damage_type);
         if (playerobj->id == Player_num && Players[playerobj->id].guided_obj != nullptr)
@@ -1292,6 +1305,9 @@ void KillObject(object *objp, object *killer, float damage, int death_flags, flo
 bool ApplyDamageToGeneric(object *hit_obj, object *killer, int damage_type, float damage, int server_says,
                           int weapon_id) {
   ASSERT(hit_obj != nullptr);
+#ifdef __DREAMCAST__
+  ObjWake(hit_obj);
+#endif
 
   if (hit_obj->type == OBJ_DUMMY) {
     // as per ChrisP, dummies should be ignored here
@@ -1433,6 +1449,14 @@ void SetShakeMagnitude(float delta) {
   Shake_magnitude = delta;
 }
 
+#ifdef __DREAMCAST__
+// For the other half of a split screen
+void SwapShake(float &magnitude, matrix &old_orient) {
+  std::swap(Shake_magnitude, magnitude);
+  std::swap(Old_player_orient, old_orient);
+}
+#endif
+
 #define MAX_SHAKE_MAGNITUDE 120
 
 // Shakes player by some random amount
@@ -1500,7 +1524,7 @@ void BreakGlassFace(room *rp, int facenum, vector *hitpnt, vector *hitvec) {
 
   // Set hitvec if not specified
   if (hitvec == nullptr) {
-    t_hitvec = -fp->normal;
+    t_hitvec = -vector(fp->normal);
     hitvec = &t_hitvec;
   }
 

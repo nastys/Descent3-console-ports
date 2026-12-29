@@ -305,8 +305,13 @@
 #include "d3music.h"
 #include "gameloop.h"
 #include "args.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
+#ifndef __DREAMCAST__
 #include <SDL3/SDL.h>
+#endif
 
 #include <algorithm>
 #include <vector>
@@ -343,9 +348,23 @@ std::vector<tVideoResolution> Video_res_list = {{512, 384},
 int Default_resolution_id = 7; // 1280x720 in the default list
 int Current_video_resolution_id = Default_resolution_id;
 float Render_FOV_setting = 72.0f;
+#ifdef __DREAMCAST__
+bool DC_Bump_mapping = false;
+bool DC_Show_frame_rate = false;
+int DC_Mine_view_distance = 0;
+// Pictures for both eyes
+int Stereo_picture = STEREO_OFF, Stereo_depth = 5;
+#endif
 bool Game_fullscreen = true;
 int Display_id = 0;
 
+#ifdef __DREAMCAST__
+void ConfigureDisplayResolutions() {
+  // There is only one, and no display to ask about it
+  Video_res_list = {{640, 480}};
+  Default_resolution_id = Current_video_resolution_id = 0;
+}
+#else
 void ConfigureDisplayResolutions() {
   int display_count = 0;
   SDL_DisplayID *displays = SDL_GetDisplays(&display_count);
@@ -438,6 +457,7 @@ void ConfigureDisplayResolutions() {
             << "h=" << Video_res_list[Current_video_resolution_id].height << " (id " << Current_video_resolution_id
             << ")";
 }
+#endif
 
 tDetailSettings Detail_settings;
 int Default_detail_level = DETAIL_LEVEL_MED;
@@ -470,7 +490,7 @@ tGameToggles Game_toggles = { // toggles specified in general settings.
 #define SMVS_MISSLE 1
 
 // these are the default settings for each detail level
-#define DL_LOW_TERRAIN_DISTANCE (MINIMUM_RENDER_DIST * TERRAIN_SIZE)
+#define DL_LOW_TERRAIN_DISTANCE (80 * TERRAIN_SIZE)
 #define DL_LOW_PIXEL_ERROR 25.0
 #define DL_LOW_SPECULAR_LIGHT false
 #define DL_LOW_DYNAMIC_LIGHTING false
@@ -532,7 +552,11 @@ tGameToggles Game_toggles = { // toggles specified in general settings.
 
 #define MINIMUM_TERRAIN_DETAIL 4
 #define MAXIMUM_TERRAIN_DETAIL 28
+#ifdef __DREAMCAST__
+#define MINIMUM_RENDER_DIST 40
+#else
 #define MINIMUM_RENDER_DIST 80
+#endif
 #define MAXIMUM_RENDER_DIST 200
 
 static const tDetailSettings DetailPresetLow = {
@@ -773,6 +797,12 @@ struct video_menu {
   char *resolution_string = nullptr;
   short *fov = nullptr;
   bool resolution_changed = false;
+#ifdef __DREAMCAST__
+  int *shape = nullptr;
+  bool *bars = nullptr;
+  int *stereo = nullptr;
+  short *stereo_depth = nullptr;
+#endif
 
   int *bitdepth = nullptr; // bitdepths
 
@@ -780,6 +810,23 @@ struct video_menu {
   newuiSheet *setup(newuiMenu *menu) {
     sheet = menu->AddOption(IDV_VCONFIG, TXT_OPTVIDEO, NEWUIMENU_MEDIUM);
 
+#ifdef __DREAMCAST__
+    // There is only one resolution
+    sheet->NewGroup("Screen", 0, 0);
+    shape = sheet->AddFirstRadioButton("4:3");
+    sheet->AddRadioButton("16:9");
+    sheet->AddRadioButton("16:10");
+    *shape = Screen_shape <= SHAPE_16_10_TV ? Screen_shape : Screen_shape - SHAPE_16_9_BARS + SHAPE_16_9_TV;
+    bars = sheet->AddLongCheckBox("BARS FOR 4:3 TV", Screen_shape > SHAPE_16_10_TV);
+
+    sheet->NewGroup("3D", 180, 0);
+    stereo = sheet->AddFirstRadioButton("Off");
+    sheet->AddRadioButton("L / R"); // next to each other
+    sheet->AddRadioButton("Red-cyan");
+    *stereo = Stereo_picture;
+
+    sheet->NewGroup(nullptr, 0, 80);
+#else
     // video resolution
     sheet->NewGroup(TXT_RESOLUTION, 0, 0);
     std::string res = Video_res_list[Current_video_resolution_id].getName();
@@ -789,6 +836,7 @@ struct video_menu {
     sheet->AddLongButton("Change", IDV_CHANGE_RES_WINDOW);
 
     fullscreen = sheet->AddLongCheckBox("Fullscreen", Game_fullscreen);
+#endif
 
     // FOV setting 72deg -> 90deg
     tSliderSettings settings = {};
@@ -797,6 +845,13 @@ struct video_menu {
     settings.type = SLIDER_UNITS_FLOAT;
     fov = sheet->AddSlider("FOV", static_cast<int16_t>(settings.max_val.f - settings.min_val.f),
                            static_cast<int16_t>(Render_FOV_setting - D3_DEFAULT_FOV), &settings);
+#ifdef __DREAMCAST__
+    tSliderSettings depth_settings = {};
+    depth_settings.min_val.i = 1;
+    depth_settings.max_val.i = MAX_STEREO_DEPTH;
+    depth_settings.type = SLIDER_UNITS_INT;
+    stereo_depth = sheet->AddSlider("3D depth", MAX_STEREO_DEPTH - 1, Stereo_depth - 1, &depth_settings);
+#endif
 
 #if !defined(POSIX)
     int iTemp = 0;
@@ -822,12 +877,18 @@ struct video_menu {
     }
 #endif
     // video settings
+#ifdef __DREAMCAST__
+    sheet->NewGroup(TXT_TOGGLES, 0, 160);
+#else
     sheet->NewGroup(TXT_TOGGLES, 0, 80);
+#endif
     filtering = sheet->AddLongCheckBox(TXT_BILINEAR, (Render_preferred_state.filtering != 0));
     mipmapping = sheet->AddLongCheckBox(TXT_MIPMAPPING, (Render_preferred_state.mipping != 0));
 
+#ifndef __DREAMCAST__ // which always waits for the television
     sheet->NewGroup(TXT_MONITOR, 0, 130);
     vsync = sheet->AddLongCheckBox(TXT_CFG_VSYNCENABLED, (Render_preferred_state.vsync_on != 0));
+#endif
 
     sheet->AddText("");
     sheet->AddLongButton(TXT_AUTO_GAMMA, IDV_AUTOGAMMA);
@@ -848,6 +909,16 @@ struct video_menu {
       Render_preferred_bitdepth = (*bitdepth) == 1 ? 32 : 16;
 #endif
 
+#ifdef __DREAMCAST__
+    Stereo_picture = *stereo;
+    Stereo_depth = *stereo_depth + 1;
+    DC_SetStereo(Stereo_picture, Stereo_depth);
+    const int new_shape = *bars && *shape != SHAPE_NORMAL ? *shape - SHAPE_16_9_TV + SHAPE_16_9_BARS : *shape;
+    if (new_shape != Screen_shape) {
+      DC_SetScreenShape(new_shape);
+      Current_pilot.set_hud_data(nullptr, nullptr, nullptr, &Game_window_w, &Game_window_h);
+    }
+#else
     if (*fullscreen != Game_fullscreen || Render_preferred_state.bit_depth != Render_preferred_bitdepth ||
         resolution_changed) {
       resolution_changed = false;
@@ -860,6 +931,7 @@ struct video_menu {
       int temp_h = Video_res_list[Current_video_resolution_id].height;
       Current_pilot.set_hud_data(nullptr, nullptr, nullptr, &temp_w, &temp_h);
     }
+#endif
 
     Render_FOV_setting = static_cast<float>(fov[0]) + D3_DEFAULT_FOV;
     if (Render_FOV != Render_FOV_setting) {
@@ -1346,6 +1418,9 @@ struct details_menu {
       *rend_dist;     // 0-120 (80-200)
 
   int *texture_quality;
+#ifdef __DREAMCAST__
+  bool *bump_mapping;
+#endif
 
   // sets the menu up.
   newuiSheet *setup(newuiMenu *menu) {
@@ -1376,6 +1451,10 @@ struct details_menu {
     powerup_halo = sheet->AddLongCheckBox(TXT_CFG_POWERUPHALOS, Detail_settings.Powerup_halos);
     scorches = sheet->AddLongCheckBox(TXT_CFG_SCORCHMARKS, Detail_settings.Scorches_enabled);
     weapon_coronas = sheet->AddLongCheckBox(TXT_CFG_WEAPONEFFECTS, Detail_settings.Weapon_coronas_enabled);
+#ifdef __DREAMCAST__
+    sheet->NewGroup("BUMP MAPPING", 174, 140);
+    bump_mapping = sheet->AddCheckBox("ROBOTS", DC_Bump_mapping);
+#endif
 
     // sliders
     tSliderSettings slider_set;
@@ -1418,6 +1497,11 @@ struct details_menu {
     Detail_settings.Powerup_halos = *powerup_halo;
     Detail_settings.Procedurals_enabled = *procedurals;
     Detail_settings.Scorches_enabled = *scorches;
+#ifdef __DREAMCAST__
+    if (*specmap && !Detail_settings.Specular_lighting && GetFunctionMode() == GAME_MODE)
+      AddHUDMessage("Walls will shine from the next level loaded"); // see ReadFace()
+    DC_Bump_mapping = *bump_mapping;
+#endif
     Detail_settings.Specular_lighting = *specmap;
     Detail_settings.Terrain_render_distance = (((*rend_dist) * 2) + MINIMUM_RENDER_DIST) * ((float)TERRAIN_SIZE);
     Detail_settings.Weapon_coronas_enabled = *weapon_coronas;
@@ -1585,12 +1669,16 @@ void OptionsMenu() {
       video.finish();
 
       // write them out and close.
-      PltWriteFile(&Current_pilot);
+      {
+        const saving_notice notice;
+        PltWriteFile(&Current_pilot);
+      }
 
       menu.Close();
       menu.Destroy();
     }
   }
 
+  const saving_notice notice;
   SaveGameSettings();
 }

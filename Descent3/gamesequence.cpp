@@ -1024,7 +1024,14 @@
 #ifdef USE_PROFILER
 #include <profiler.h>
 #endif
+#ifdef __DREAMCAST__
+#include <arch/arch.h>
+#endif
 
+#include <string>
+
+#include "split_screen.h"
+#include "init.h"
 #include "gamesequence.h"
 
 #include "game.h"
@@ -1069,6 +1076,9 @@
 #include "levelgoal.h"
 #include "log.h"
 #include "demofile.h"
+#ifdef __DREAMCAST__
+#include "sd_card.h"
+#endif
 #include "lightmap_info.h"
 #include "lightmap.h"
 #include "fireball.h"
@@ -1084,7 +1094,13 @@
 #include "multi_ui.h"
 #include "gamepath.h"
 #include "bsp.h"
+#ifdef __DREAMCAST__
+#include "aica_mixer.h"
+#include "pvr_extras.h"
+#include "vq_files.h"
+#endif
 #include "args.h"
+#include "config.h"
 
 //	Variables
 tGameState Game_state = GAMESTATE_IDLE;      // current game state.
@@ -1276,6 +1292,10 @@ bool GameSequencer() {
   //	free up scripts.
   PltWriteFile(&Current_pilot);
   FreeThisLevel();
+#ifdef __DREAMCAST__
+  // The main menu's pictures don't fit in memory beside it, and LoadLevel() would only free this later
+  FreeAllRooms();
+#endif
 
   SetGameMode(GM_NONE);
 
@@ -1334,6 +1354,11 @@ bool SimpleStartLevel(const std::filesystem::path& level_name) {
 //	Then we start level
 ///////////////////////////////////////////////////////////////////////////////
 
+#ifdef __DREAMCAST__
+int DC_First_ship = -1;
+bool DC_Keep_ship = false;
+#endif
+
 bool StartNewGame() {
   SetCurrentLevel(Current_mission.cur_level);
 
@@ -1342,6 +1367,12 @@ bool StartNewGame() {
   if (!(Game_mode & GM_MULTI)) {
     Player_num = 0; // Reset player num
     Players[Player_num].ship_index = FindShipName(DEFAULT_SHIP);
+#ifdef __DREAMCAST__
+    DC_Keep_ship = DC_First_ship != -1;
+    if (DC_Keep_ship)
+      Players[Player_num].ship_index = DC_First_ship;
+    DC_First_ship = -1;
+#endif
     ASSERT(Players[Player_num].ship_index != -1);
   }
 
@@ -1383,6 +1414,11 @@ bool DoLevelIntro() {
 #ifdef STEALTH // DAJ just get started
   return true;
 #endif
+#ifdef __DREAMCAST__
+  // Neither a movie nor the briefing's pictures fit in memory beside the last level, which LoadLevel() would only free later
+  FreeAllRooms();
+#endif
+
   //	if this level has a movie:
   if (lvl->flags & LVLFLAG_STARTMOVIE) {
     DoMissionMovie(Current_mission.levels[Current_mission.cur_level - 1].moviename);
@@ -1395,6 +1431,9 @@ bool DoLevelIntro() {
       return false;
     }
   }
+#ifdef __DREAMCAST__
+  DC_Keep_ship = false;
+#endif
   return true;
 }
 
@@ -1416,11 +1455,13 @@ void ClearViewerObjects() {
   int i;
   object *objp;
 
-  for (i = 0, objp = Objects; i <= Highest_object_index; i++, objp++)
+  for (i = 0; i <= Highest_object_index; i++) {
+    objp = &Objects[i];
     if (objp->type == OBJ_VIEWER) {
       LOG_DEBUG.printf("Deleting viewer object %d", i);
       ObjDelete(i);
     }
+  }
 }
 
 // If low or medium detail, delete all or some ambient objects
@@ -1431,7 +1472,8 @@ void DeleteAmbientObjects() {
   if (!(Game_mode & GM_MULTI) && Detail_settings.Object_complexity == 2) // high
     return;
 
-  for (i = 0, objp = Objects, count = 0; i <= Highest_object_index; i++, objp++) {
+  for (i = 0, count = 0; i <= Highest_object_index; i++) {
+    objp = &Objects[i];
     if (IS_GENERIC(objp->type) && (Object_info[objp->id].flags & OIF_AMBIENT_OBJECT)) {
       if ((Detail_settings.Object_complexity == 0) || (count & 1) || (Game_mode & GM_MULTI))
         ObjDelete(i);
@@ -1806,6 +1848,9 @@ void FlushDataCache() {
     {
       soundsfreed++;
       int index = Sounds[i].sample_index;
+#ifdef __DREAMCAST__
+      SoundLoadFree(index);
+#endif
       if (SoundFiles[index].sample_16bit) {
         mem_free(SoundFiles[index].sample_16bit);
         SoundFiles[index].sample_16bit = nullptr;
@@ -1957,10 +2002,332 @@ void GameFrameUI() {
   Last_game_state = Game_state;
 }
 
+#ifdef __DREAMCAST__
+static DC_NetgameScreen Netgame_screen_after_menu = DC_NetgameScreen::None;
+
+// Lists what the player has, to choose a weapon or countermeasure, or use an item
+static void ChooseEquipment() {
+  constexpr int LIST_ID = 0x100;
+  constexpr int MAX_ITEMS = 32;
+  player &plr = Players[Player_num];
+
+  newuiTiledWindow window;
+  window.Create("Weapons and items", 0, 0, 384, 352);
+  newuiSheet *sheet = window.GetSheet();
+  sheet->NewGroup(nullptr, 10, 0);
+  newuiListBox *list = sheet->AddListBox(300, 224, LIST_ID, UILB_NOSORT);
+  sheet->NewGroup(nullptr, 100, 250, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_OK, UID_OK);
+  sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+
+  struct Entry {
+    enum { WEAPON, ITEM, COUNTERMEASURE } kind;
+    int index;
+  };
+  std::vector<Entry> entries;
+  char text[128];
+  for (int i = 0; i < MAX_PRIMARY_WEAPONS + MAX_SECONDARY_WEAPONS; i++) {
+    const bool secondary = IsWeaponSecondary(i);
+    if (!(plr.weapon_flags & HAS_FLAG(i)) || (secondary && !plr.weapon_ammo[i]))
+      continue;
+    if (secondary)
+      snprintf(text, sizeof(text), "%s (%d)", TXT(Static_weapon_names_msg[i]), plr.weapon_ammo[i]);
+    else
+      snprintf(text, sizeof(text), "%s", TXT(Static_weapon_names_msg[i]));
+    list->AddItem(text);
+    entries.push_back({Entry::WEAPON, i});
+  }
+  auto add_items = [&](Inventory &inventory, const char *format, decltype(Entry::kind) kind) {
+    tInvenList items[MAX_ITEMS];
+    int current;
+    const int count = std::min(inventory.GetInventoryItemList(items, MAX_ITEMS, &current), MAX_ITEMS);
+    for (int i = 0; i < count; i++) {
+      if (!items[i].selectable || !items[i].hud_name)
+        continue;
+      snprintf(text, sizeof(text), format, items[i].hud_name, items[i].amount);
+      list->AddItem(text);
+      entries.push_back({kind, i});
+    }
+  };
+  add_items(plr.inventory, "Use %s (%d)", Entry::ITEM);
+  add_items(plr.counter_measures, "%s (%d)", Entry::COUNTERMEASURE);
+
+  window.Open();
+  int res;
+  do {
+    res = window.DoUI();
+  } while (res != UID_OK && res != UID_CANCEL && res != LIST_ID && res != NEWUIRES_FORCEQUIT);
+  const int chosen = list->GetCurrentIndex();
+  window.Close();
+  window.Destroy();
+  if ((res != UID_OK && res != LIST_ID) || chosen < 0 || chosen >= static_cast<int>(entries.size()))
+    return;
+  switch (entries[chosen].kind) {
+  case Entry::WEAPON:
+    SelectWeaponIndex(entries[chosen].index);
+    break;
+  case Entry::ITEM:
+    plr.inventory.GotoPos(entries[chosen].index);
+    Use_item_after_menu = true;
+    break;
+  case Entry::COUNTERMEASURE:
+    plr.counter_measures.GotoPos(entries[chosen].index);
+    break;
+  }
+}
+
+// The functions that only have a key otherwise. It stays open, as the effects can be seen behind it.
+static void ChooseViews() {
+  constexpr int LIST_ID = 0x100;
+  enum { LEFT, RIGHT, COCKPIT, SIZE, MARKER, MESSAGES, HUD_MESSAGES, FRAME_RATE, DISTANCE, QUICK_SAVE, SCREENSHOT, RECORD, ALL };
+  const int COUNT = DC_HaveSdCard() ? ALL : SCREENSHOT; // the others make files which only fit there
+
+  newuiTiledWindow window;
+  window.Create("Views and more", 0, 0, 384, 288);
+  newuiSheet *sheet = window.GetSheet();
+  sheet->NewGroup(nullptr, 10, 0);
+  newuiListBox *list = sheet->AddListBox(300, 160, LIST_ID, UILB_NOSORT);
+  sheet->NewGroup(nullptr, 170, 186, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_DONE, UID_CANCEL);
+
+  auto fill = [list, COUNT](int chosen) {
+    list->RemoveAll();
+    for (int i = 0; i < COUNT; i++) {
+      std::string text;
+      switch (i) {
+      case LEFT: text = "Left view: " + SmallViewDescription(0); break;
+      case RIGHT: text = "Right view: " + SmallViewDescription(2); break;
+      case COCKPIT: text = GetHUDMode() == HUD_COCKPIT ? "Cockpit: on" : "Cockpit: off"; break;
+      case SIZE: text = "Screen size: " + std::to_string(Game_window_w * 100 / Max_window_w) + "%"; break;
+      case MARKER: text = "Drop a marker"; break;
+      case MESSAGES: text = GameMessageConsoleOpen() ? "Mission messages: shown" : "Mission messages: hidden"; break;
+      case HUD_MESSAGES: text = HUDMessageConsoleOpen() ? "Recent messages: shown" : "Recent messages: hidden"; break;
+      case FRAME_RATE: text = DC_Show_frame_rate ? "Frame rate: shown" : "Frame rate: hidden"; break;
+      case DISTANCE:
+        text = "Mine view distance: " + (DC_Mine_view_distance ? std::to_string(DC_Mine_view_distance) : "unlimited");
+        break;
+      case QUICK_SAVE: text = "Quick save"; break;
+      case SCREENSHOT: text = "Take a screenshot"; break;
+      case RECORD: text = Demo_flags == DF_RECORDING ? "Stop recording the demo" : "Record a demo"; break;
+      }
+      list->AddItem(text.c_str());
+    }
+    list->SetCurrentIndex(chosen);
+  };
+  fill(0);
+
+  window.Open();
+  int res, leave_for = -1;
+  do {
+    res = window.DoUI();
+    if (res != LIST_ID)
+      continue;
+    const int chosen = list->GetCurrentIndex();
+    switch (chosen) {
+    case LEFT:
+      SelectNextCameraView(0);
+      break;
+    case RIGHT:
+      SelectNextCameraView(2);
+      break;
+    case COCKPIT:
+      if (GetHUDMode() != HUD_OBSERVER)
+        ToggleHUDMode();
+      break;
+    case SIZE: {
+      const int before = Game_window_w;
+      ShrinkWindow();
+      if (Game_window_w == before) {
+        while (Game_window_w < Max_window_w)
+          GrowWindow();
+      }
+      break;
+    }
+    case MESSAGES:
+      ToggleGameMessageConsole();
+      break;
+    case HUD_MESSAGES:
+      ToggleHUDMessageConsole();
+      break;
+    case FRAME_RATE:
+      DC_Show_frame_rate = !DC_Show_frame_rate;
+      break;
+    case DISTANCE: {
+      static constexpr int DISTANCES[] = {0, 800, 600, 400, 300, 200};
+      int next = 0;
+      while (next < 5 && (DISTANCES[next] == 0 ? DC_Mine_view_distance != 0 : DISTANCES[next] > DC_Mine_view_distance))
+        next++;
+      DC_Mine_view_distance = DISTANCES[(next + 1) % 6];
+      break;
+    }
+    case MARKER:
+    case QUICK_SAVE:
+    case SCREENSHOT:
+    case RECORD:
+      leave_for = chosen;
+      break;
+    default:
+      continue;
+    }
+    Clear_screen = 4;
+    fill(chosen);
+  } while (res != UID_CANCEL && res != NEWUIRES_FORCEQUIT && leave_for == -1);
+  window.Close();
+  window.Destroy();
+
+  if (leave_for == QUICK_SAVE) {
+    QuickSaveGame();
+  } else if (leave_for == SCREENSHOT) {
+    extern int Screenshot_in_frames;
+    Screenshot_in_frames = 3;
+  } else if (leave_for == RECORD) {
+    DemoToggleRecording();
+  } else if (leave_for == MARKER) {
+    // They have a text each, but typing takes a keyboard. The ninth one replaces the oldest.
+    static int number = 0;
+    const int count = Players[Player_num].num_markers;
+    number = count == 0 ? 1 : number + 1;
+    char text[32];
+    snprintf(text, sizeof(text), "Marker %d", number);
+    DropMarker(text);
+    AddHUDMessage("%s dropped", text);
+  }
+}
+
+// Something to say to the others in a multiplayer game
+static void ChooseMessage() {
+  extern void SendHUDMessage(const char *text, bool to_team);
+  constexpr int LIST_ID = 0x100;
+  static const char *const MESSAGES[] = {"Hello!",     "Yes",           "No",          "Thanks!",  "Sorry!",
+                                         "Good shot!", "Good game!",    "Follow me",   "Help me!", "Wait for me",
+                                         "Attack!",    "Defend the base"};
+  constexpr int COUNT = std::size(MESSAGES);
+
+  newuiTiledWindow window;
+  window.Create("Send a message", 0, 0, 384, 288);
+  newuiSheet *sheet = window.GetSheet();
+  sheet->NewGroup(nullptr, 10, 0);
+  newuiListBox *list = sheet->AddListBox(300, 160, LIST_ID, UILB_NOSORT);
+  sheet->NewGroup(nullptr, 170, 186, NEWUI_ALIGN_HORIZ);
+  sheet->AddButton(TXT_CANCEL, UID_CANCEL);
+  list->AddItem("Write one...");
+  for (const char *message : MESSAGES)
+    list->AddItem(message);
+  if (Team_game) {
+    for (const char *message : MESSAGES)
+      list->AddItem((std::string("To the team: ") + message).c_str());
+  }
+  list->SetCurrentIndex(1);
+
+  window.Open();
+  int res;
+  do {
+    res = window.DoUI();
+  } while (res != UID_CANCEL && res != LIST_ID && res != NEWUIRES_FORCEQUIT);
+  const int chosen = list->GetCurrentIndex();
+  window.Close();
+  window.Destroy();
+  if (res != LIST_ID || chosen < 0 || chosen > COUNT * 2)
+    return;
+  if (chosen > 0) {
+    SendHUDMessage(MESSAGES[(chosen - 1) % COUNT], chosen > COUNT);
+    return;
+  }
+  char text[60] = "";
+  if (DoEditDialog("Your message", text, sizeof(text)) && text[0])
+    SendHUDMessage(text, false);
+}
+
+// What the start button opens. On a PC these have a key each.
+static int ChooseFromPauseMenu() {
+  constexpr int EQUIPMENT = -1, VIEWS = -2, SCORES = -3, NETGAME = -4, MESSAGE = -5, SECOND_PLAYER = -6, SPLIT = -7;
+  const bool multi = Game_mode & GM_MULTI, coop = multi && (Netgame.flags & NF_COOP);
+  struct Item {
+    int mode;
+    const char *title;
+    bool shown;
+  };
+  const Item all[] = {{SCORES, "Scores", multi},
+                      {NETGAME, "Teams and server", multi},
+                      {MESSAGE, "Send a message", multi},
+                      {SECOND_PLAYER, SplitActive() ? "Second player leaves" : "Second player joins", SplitActive() || SplitCanJoin()},
+                      {SPLIT, Split_direction == SPLIT_LEFT_RIGHT ? "Split top/bottom" : "Split left/right", SplitActive()},
+                      {GAME_BUDDY_INTERFACE, TXT_GUIDEBOT, !multi || (Netgame.flags & NF_ALLOWGUIDEBOT)},
+                      {EQUIPMENT, "Weapons/items", true},
+                      {VIEWS, "Views and more", true},
+                      {GAME_SAVE_INTERFACE, TXT_SAVEGAME, !multi},
+                      {GAME_LOAD_INTERFACE, TXT_LOADGAME, !multi},
+                      {GAME_TELCOM_AUTOMAP, TXT_TCAUTOMAP, true},
+                      {GAME_TELCOM_BRIEFINGS, "TelCom", !multi || coop},
+                      {GAME_OPTIONS_INTERFACE, TXT_MENUOPTIONS, true},
+                      {GAME_EXIT_CONFIRM, TXT_QUIT, true}};
+  std::vector<Item> items;
+  std::copy_if(std::begin(all), std::end(all), std::back_inserter(items), [](const Item &item) { return item.shown; });
+  constexpr int FIRST_ID = 0x100;
+
+  newuiTiledWindow window;
+  // The others play on in a network game
+  window.Create(multi ? "Game menu" : "Paused", 0, 0, 288, 280 + 20 * std::max(0, static_cast<int>(items.size()) - 9));
+  newuiSheet *sheet = window.GetSheet();
+  sheet->NewGroup(nullptr, 24, 0);
+  // In a group the D-pad moves between them
+  sheet->AddLongButton("Resume", UID_CANCEL, UIF_GROUP_START);
+  for (int i = 0; i < static_cast<int>(std::size(items)); i++)
+    sheet->AddLongButton(items[i].title, FIRST_ID + i, i == std::size(items) - 1 ? UIF_GROUP_END : 0);
+
+  window.Open();
+  int res;
+  do {
+    res = window.DoUI();
+  } while (res != UID_CANCEL && res != NEWUIRES_FORCEQUIT &&
+           (res < FIRST_ID || res >= FIRST_ID + static_cast<int>(std::size(items))));
+  window.Close();
+  window.Destroy();
+  if (res < FIRST_ID || res == NEWUIRES_FORCEQUIT)
+    return GAME_INTERFACE;
+  if (items[res - FIRST_ID].mode == EQUIPMENT) {
+    ChooseEquipment();
+    return GAME_INTERFACE;
+  }
+  if (items[res - FIRST_ID].mode == VIEWS) {
+    ChooseViews();
+    return GAME_INTERFACE;
+  }
+  if (items[res - FIRST_ID].mode == SECOND_PLAYER) {
+    if (SplitActive())
+      SplitLeave();
+    else
+      SplitJoinSoon();
+    return GAME_INTERFACE;
+  }
+  if (items[res - FIRST_ID].mode == SPLIT) {
+    Split_direction = 1 - Split_direction;
+    SaveGameSettings();
+    return GAME_INTERFACE;
+  }
+  if (items[res - FIRST_ID].mode == MESSAGE) {
+    ChooseMessage();
+    return GAME_INTERFACE;
+  }
+  if (items[res - FIRST_ID].mode == SCORES || items[res - FIRST_ID].mode == NETGAME) {
+    // It takes keys, which it gets once this menu is closed
+    Netgame_screen_after_menu =
+        items[res - FIRST_ID].mode == SCORES ? DC_NetgameScreen::Scores : DC_NetgameScreen::Menu;
+    return GAME_INTERFACE;
+  }
+  return items[res - FIRST_ID].mode;
+}
+#endif
+
 void RunGameMenu() {
   bool pause_game = false;
 
   if (Game_interface_mode != GAME_INTERFACE) {
+#ifdef __DREAMCAST__
+    // The frame in which this was chosen has been drawn, but not shown. The menu would draw all of it once more in the same
+    // picture, which is a lot for the graphics chip.
+    DC_ShowUnfinishedPicture();
+#endif
     NewUIWindow_alpha = 226;
     SetUICallback(GameFrameUI);
     SuspendControls();
@@ -1974,7 +2341,18 @@ void RunGameMenu() {
       D3MusicResume();
     }
 
+#ifdef __DREAMCAST__
+    if (Game_interface_mode == GAME_EXIT_CONFIRM && !Cinematic_inuse &&
+        !(Players[Player_num].flags & (PLAYER_FLAGS_DYING | PLAYER_FLAGS_DEAD))) {
+      ui_ShowCursor();
+      Game_interface_mode = ChooseFromPauseMenu();
+      ui_HideCursor();
+    }
+#endif
+
     switch (Game_interface_mode) {
+    case GAME_INTERFACE: // nothing was chosen
+      break;
     case GAME_OPTIONS_INTERFACE: {
       extern void OptionsMenu();
       ui_ShowCursor();
@@ -2116,6 +2494,9 @@ void RunGameMenu() {
     case GAME_POST_DEMO:
       DemoPostPlaybackMenu();
       SetFunctionMode(MENU_MODE);
+#ifdef __DREAMCAST__
+      Sound_system.StopAllSounds(); // as when quitting a game
+#endif
       break;
     case GAME_DEMO_LOOP:
       SetFunctionMode(MENU_MODE);
@@ -2134,6 +2515,11 @@ void RunGameMenu() {
     Game_interface_mode = GAME_INTERFACE;
     NewUIWindow_alpha = 192;
     Clear_screen = 4;
+#ifdef __DREAMCAST__
+    if (Netgame_screen_after_menu != DC_NetgameScreen::None && (Game_mode & GM_MULTI) && GetFunctionMode() == GAME_MODE)
+      DC_OpenNetgameScreen(Netgame_screen_after_menu);
+    Netgame_screen_after_menu = DC_NetgameScreen::None;
+#endif
   }
 }
 
@@ -2144,7 +2530,18 @@ void PageInLevelTexture(int id) {
   if (Dedicated_server)
     return;
 
+#ifdef __DREAMCAST__
+  // Textures leave main memory once they are in video memory, so doing this for each face would read them each time
+  if (Textures_to_free[id])
+    return;
+  // The same goes for one that is still there from last time, as this runs twice when loading a saved game
+  const bms_bitmap &bitmap = GameBitmaps[GameTextures[id].bm_handle];
+  if ((GameTextures[id].flags & TF_ANIMATED) || bitmap.cache_slot == -1 || bitmap.data16 ||
+      (bitmap.flags & (BF_NOT_RESIDENT | BF_CHANGED | BF_BRAND_NEW)))
+    TouchTexture(id);
+#else
   TouchTexture(id);
+#endif
 
   // Upload all these textures to the card
   if (GameTextures[id].flags & TF_ANIMATED) {
@@ -2164,8 +2561,13 @@ void PageInLevelTexture(int id) {
     else
       GameBitmaps[GameTextures[id].bm_handle].flags &= ~BF_COMPRESSABLE;
 
+#ifdef __DREAMCAST__
+    // This also frees the copy in main memory, so it is needed even if there is an older one in video memory
+    rend_PreUploadTextureToCard(GameTextures[id].bm_handle, MAP_TYPE_BITMAP);
+#else
     if (!Dedicated_server && GameBitmaps[GameTextures[id].bm_handle].cache_slot == -1)
       rend_PreUploadTextureToCard(GameTextures[id].bm_handle, MAP_TYPE_BITMAP);
+#endif
   }
 
   if (GameTextures[id].flags & TF_DESTROYABLE && GameTextures[id].destroy_handle != -1)
@@ -2183,7 +2585,15 @@ bool PageInSound(int id) {
 
   // sometimes, id passed was 0xffff which seems like a int16_t -1.  The if statement
   // ensures that the array Sounds_to_free is dealt with properly.
-  if (Sound_system.CheckAndForceSoundDataAlloc(id)) {
+#ifdef __DREAMCAST__
+  // One that doesn't fit now is loaded when it's first played
+  aica_SetEviction(false);
+  const bool loaded = Sound_system.CheckAndForceSoundDataAlloc(id);
+  aica_SetEviction(true);
+#else
+  const bool loaded = Sound_system.CheckAndForceSoundDataAlloc(id);
+#endif
+  if (loaded) {
     Sounds_to_free[id] = 1;
     return true;
   }
@@ -2422,7 +2832,7 @@ void PageInGeneric(int id) {
   // Try and load the various wb sounds
   int j;
   if (objinfopointer->static_wb) {
-    for (i = 0; i < MAX_WBS_PER_OBJ; i++) {
+    for (i = 0; i < objinfopointer->num_static_wb; i++) {
       for (j = 0; j < MAX_WB_FIRING_MASKS; j++) {
         if (objinfopointer->static_wb[i].fm_fire_sound_index[j] != SOUND_NONE_INDEX) {
           PageInSound(objinfopointer->static_wb[i].fm_fire_sound_index[j]);
@@ -2454,7 +2864,7 @@ void PageInGeneric(int id) {
   PageInWeapon(LASER_INDEX);
 
   if (objinfopointer->static_wb) {
-    for (i = 0; i < MAX_WBS_PER_OBJ; i++) {
+    for (i = 0; i < objinfopointer->num_static_wb; i++) {
       for (j = 0; j < MAX_WB_GUNPOINTS; j++) {
         if (objinfopointer->static_wb[i].gp_weapon_index[j] != LASER_INDEX) {
           PageInWeapon(objinfopointer->static_wb[i].gp_weapon_index[j]);
@@ -2486,7 +2896,7 @@ void PageInAllData() {
   LoadLevelProgress(LOAD_PROGRESS_PAGING_DATA, PAGED_IN_CALC);
 
   if (PreferredRenderer == RENDERER_DIRECT3D) {
-    if (LightmapInfo && !Dedicated_server) {
+    if (LightmapInfoAllocated() && !Dedicated_server) {
       if (!NoLightmaps) {
         for (i = 0; i < MAX_LIGHTMAP_INFOS; i++) {
           if (LightmapInfo[i].used && LightmapInfo[i].type != LMI_DYNAMIC) {
@@ -2561,5 +2971,8 @@ void PageInAllData() {
       continue;
     }
   }
+#ifdef __DREAMCAST__
+  DC_FinishCompressed();
+#endif
   LoadLevelProgress(LOAD_PROGRESS_PREPARE, 0);
 }

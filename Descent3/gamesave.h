@@ -119,7 +119,19 @@ struct gs_tables {
 //	1	Added saving/loading of changed textures
 // 2  Added correct saving and restoring of attach points
 
+#ifdef __DREAMCAST__
+//	3	Names only of what differs from the tables on the disc, and bounding boxes only where they can't be worked out
+#define GAMESAVE_VERSION 3
+
+// Remembers what the tables contain, for saved games to refer to. Call once they are loaded.
+void SGSRememberTables();
+// Writes the names in the tables. Most are those on the disc, for which checksums will do.
+void SGSTables(CFILE *fp);
+// Finds where what the saved game refers to is now. Returns false if it was made with other tables.
+bool LGSTables(CFILE *fp, gs_tables *tables);
+#else
 #define GAMESAVE_VERSION 2
+#endif
 #define GAMESAVE_OLDVER 0 // any version before this value is obsolete.
 
 /**

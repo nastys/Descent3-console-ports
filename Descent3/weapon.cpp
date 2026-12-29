@@ -332,7 +332,9 @@
 * $NoKeywords: $
 */
 
+#include "split_screen.h"
 #include "weapon.h"
+#include "mem.h"
 #include "pstypes.h"
 #include "pserror.h"
 #include "object.h"
@@ -364,7 +366,7 @@
 // #include "samirlog.h"
 #define LOGFILE(_s)
 
-weapon Weapons[MAX_WEAPONS];
+weapon Weapons[MAX_WEAPONS] VM_BSS;
 int Num_weapons = 0;
 
 const char *const Static_weapon_names[] = {
@@ -550,9 +552,20 @@ int FindWeaponName(const char *name) {
 
   ASSERT(name != nullptr);
 
+#ifdef __DREAMCAST__
+  // Often the same one many times in a row, while loading the objects which fire them
+  static int last = 0;
+  if (Weapons[last].used && SameName(name, Weapons[last].name))
+    return last;
+#endif
+
   for (i = 0; i < MAX_WEAPONS; i++)
-    if (Weapons[i].used && !stricmp(name, Weapons[i].name))
+    if (Weapons[i].used && SameName(name, Weapons[i].name)) {
+#ifdef __DREAMCAST__
+      last = i;
+#endif
       return i;
+    }
 
   return -1;
 }
@@ -788,7 +801,7 @@ void RemapAllWeaponObjects(int old_index, int new_index) {
   // Remaps weapons contained by generic objects
   for (i = 0; i < MAX_OBJECT_IDS; i++) {
     if (Object_info[i].static_wb) {
-      for (j = 0; j < MAX_WBS_PER_OBJ; j++) {
+      for (j = 0; j < Object_info[i].num_static_wb; j++) {
         for (k = 0; k < MAX_WB_GUNPOINTS; k++) {
           if (Object_info[i].static_wb[j].gp_weapon_index[k] == old_index) {
             Object_info[i].static_wb[j].gp_weapon_index[k] = new_index;
@@ -833,6 +846,7 @@ bool IsWeaponSecondary(int index) {
 
 //	unconditionally adds a weapon and ammo to a player.
 int AddWeaponToPlayer(int slot, int weap_index, int ammo) {
+  AsPlayer as(slot);
   bool select_new = false;
 
   LOGFILE((_logfp, "Adding weapon(%d,ammo=%d) to player.\n", weap_index, ammo));
@@ -908,6 +922,15 @@ void SelectWeapon(int slot) {
     SelectPrimaryWeapon(slot);
   else
     SelectSecondaryWeapon(slot);
+}
+
+void SelectWeaponIndex(int index) {
+  if (Player_object->type != OBJ_PLAYER)
+    return;
+  if (IsWeaponSecondary(index))
+    SetSecondaryWeapon(index, (index - SECONDARY_INDEX) % NUM_SECONDARY_SLOTS + NUM_PRIMARY_SLOTS);
+  else
+    SetPrimaryWeapon(index, index % NUM_PRIMARY_SLOTS);
 }
 
 //	slot ranges 0-4

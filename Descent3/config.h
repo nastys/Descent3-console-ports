@@ -190,6 +190,13 @@ struct tDetailSettings {
   uint8_t Object_complexity; // 0 = low, 1 = medium, 2=high
 };
 
+#ifdef __DREAMCAST__
+extern bool DC_Bump_mapping;
+extern bool DC_Show_frame_rate;
+extern int Stereo_picture, Stereo_depth; // see DC_SetStereo()
+extern int DC_Mine_view_distance; // how far to see inside of mines, or 0 for everything
+#endif
+
 // Call this with one of the above defines to set the detail level to a predefined set (custom level is ignored)
 void ConfigSetDetailLevel(int level);
 

@@ -17,6 +17,7 @@
 */
 
 #include "aipath.h"
+#include "mem.h"
 #include "gamepath.h"
 #include "AIGoal.h"
 #include "BOA.h"
@@ -33,7 +34,7 @@
 #define MAX_DYNAMIC_PATHS 50
 #define MAX_NODES 50
 
-ai_dynamic_path AIDynamicPath[MAX_DYNAMIC_PATHS];
+ai_dynamic_path AIDynamicPath[MAX_DYNAMIC_PATHS] VM_BSS;
 int AIAltPath[MAX_ROOMS];
 int AIAltPathNumNodes;
 
@@ -788,9 +789,14 @@ static void AIGenerateAltBOAPath(vector *start_pos, vector *end_pos, ai_path_inf
 //		next_room = *end_room;
 //	}
 
+// A path which goes through more rooms than there are goes around in circles, so it never gets there. The tables can lead to
+// that between rooms which aren't connected.
+static bool PathIsCircular(int steps) { return steps > Highest_room_index + MAX_BOA_TERRAIN_REGIONS; }
+
 static bool AIGenerateBNodePath(object *obj, vector *start_pos, int *start_room, vector *end_pos, int *end_room,
                                 ai_path_info *aip, int *slot, int *cur_node, int handle) {
   int next_room = BOA_INDEX(*start_room);
+  int steps = 0;
   bool f_path_exists = true;
   vector *pos;
 
@@ -809,6 +815,11 @@ static bool AIGenerateBNodePath(object *obj, vector *start_pos, int *start_room,
   while ((BOA_INDEX(next_room) != BOA_GetNextRoom(next_room, *end_room)) && (next_room != BOA_NO_PATH) &&
          f_path_exists) {
     int cur_room;
+
+    if (PathIsCircular(steps++)) {
+      f_path_exists = false;
+      break;
+    }
 
     cur_room = next_room;
     next_room = BOA_GetNextRoom(next_room, *end_room);
@@ -923,8 +934,14 @@ static bool AIGenerateBOAPath(vector *start_pos, int *start_room, vector *end_po
     next_room = *end_room;
   }
 
+  int steps = 0;
   while ((BOA_INDEX(next_room) != BOA_GetNextRoom(next_room, *end_room)) && (next_room != BOA_NO_PATH)) {
     int cur_room;
+
+    if (PathIsCircular(steps++)) {
+      f_path_exists = false;
+      break;
+    }
 
     cur_room = next_room;
     next_room = BOA_GetNextRoom(next_room, *end_room);
@@ -1026,6 +1043,7 @@ bool AIPathAllocPath(object *obj, ai_frame *ai_info, void *goal_ptr, int *start_
         f_make_alt = true;
       } else if (BOA_HasPossibleBlockage(*start_room, *end_room)) {
         int next_room = BOA_INDEX(*start_room);
+        int steps = 0;
 
         ASSERT(next_room >= 0 && next_room <= Highest_room_index + 8);
 
@@ -1037,6 +1055,11 @@ bool AIPathAllocPath(object *obj, ai_frame *ai_info, void *goal_ptr, int *start_
 
           last_room = next_room;
           next_room = BOA_GetNextRoom(next_room, *end_room);
+
+          if (PathIsCircular(steps++)) {
+            f_make_alt = true;
+            break;
+          }
 
           if (BOA_INDEX(last_room) != BOA_INDEX(next_room) && next_room != BOA_NO_PATH) {
             if (BOA_DetermineStartRoomPortal(last_room, nullptr, next_room, nullptr) == -1) {

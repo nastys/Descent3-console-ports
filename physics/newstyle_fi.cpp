@@ -161,7 +161,9 @@ static void CollideSubmodelFacesUnsorted(poly_model *pm, bsp_info *sm) {
   if (ns_movement_manual_AABB(&sm->min, &sm->max)) {
 
     for (i = 0; i < sm->num_faces; i++) {
-      if (ns_movement_manual_AABB(&sm->face_min[i], &sm->face_max[i])) {
+      vector face_min, face_max;
+      GetFaceBounds(sm, i, &face_min, &face_max);
+      if (ns_movement_manual_AABB(&face_min, &face_max)) {
         polyface *fp = &sm->faces[i];
 
         if (fp->texnum >= 0 && (GameTextures[pm->textures[fp->texnum]].flags & (TF_FLY_THRU | TF_PASS_THRU)) == 0) {

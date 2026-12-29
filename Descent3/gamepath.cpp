@@ -75,7 +75,7 @@
 #include "log.h"
 #include "mem.h"
 
-game_path GamePaths[MAX_GAME_PATHS];
+game_path GamePaths[MAX_GAME_PATHS] VM_BSS;
 int Num_game_paths = 0;
 
 // Frees gamepath n for future use

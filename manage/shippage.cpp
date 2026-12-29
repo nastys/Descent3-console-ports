@@ -873,8 +873,7 @@ int mng_FindSpecificShipPage(char *name, mngs_ship_page *shippage, int offset) {
 
 try_again:;
 
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_SHIP, name, offset);
 
   // Read in the entire page file until we find the page we want
   while (!done) {

@@ -831,6 +831,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "split_screen.h"
 #include "AIMain.h"
 #include "collide.h"
 #include "D3ForceFeedback.h"
@@ -896,7 +897,7 @@ static void check_lg_inform(object *A, object *B);
 bool IsOKToApplyForce(object *objp) {
   if (Game_mode & GM_MULTI) {
     if (objp->type == OBJ_PLAYER) {
-      if (objp != Player_object)
+      if (objp != Player_object && !IsSecondPlayer(objp))
         return false;
     } else {
       if (objp->type != OBJ_WEAPON && objp->type != OBJ_POWERUP && Netgame.local_role != LR_SERVER)
@@ -998,7 +999,7 @@ void DoWallEffects(object *weapon, int surface_tmap) {
   } else if (texp->flags & TF_RUBBLE) {
     if ((ps_rand() % 4) == 0) {
       int num_rubble = (ps_rand() % 3) + 1;
-      int bm_handle = GetTextureBitmap(texp - GameTextures, 0);
+      int bm_handle = GetTextureBitmap(TableIndex(GameTextures, texp), 0);
       uint16_t *data = bm_data(bm_handle, 0);
 
       uint16_t color = data[(bm_w(bm_handle, 0) * (bm_h(bm_handle, 0) / 2)) + (bm_w(bm_handle, 0) / 2)];
@@ -1107,7 +1108,7 @@ bool collide_weapon_and_wall(object *weapon, fix hitspeed, int hitseg, int hitwa
   {
     tmap = Rooms[hitseg].faces[hitwall].tmap;
   } else {
-    tmap = Terrain_tex_seg[Terrain_seg[CELLNUM(hitseg)].texseg_index].tex_index;
+    tmap = Terrain_tex_seg[TerrainTexSeg(CELLNUM(hitseg))].tex_index;
   }
   f_forcefield = (GameTextures[tmap].flags & TF_FORCEFIELD) != 0;
   f_volatile = (GameTextures[tmap].flags & TF_VOLATILE) != 0;
@@ -1263,6 +1264,7 @@ bool collide_weapon_and_wall(object *weapon, fix hitspeed, int hitseg, int hitwa
 // Prints out a marker hud message if needed
 void collide_player_and_marker(object *playerobj, object *marker_obj, vector *collision_point, vector *collision_normal,
                                bool f_reverse_normal, fvi_info *hit_info) {
+  AsPlayer as(playerobj);
   if (playerobj->id == Player_num) {
     char str[100];
     snprintf(str, sizeof(str), "Marker: %s", MarkerMessages[marker_obj->id]);
@@ -1281,6 +1283,7 @@ void collide_player_and_marker(object *playerobj, object *marker_obj, vector *co
 
 void collide_player_and_wall(object *playerobj, float hitspeed, int hitseg, int hitwall, vector *hitpt,
                              vector *wall_normal, float hit_dot) {
+  AsPlayer as(playerobj);
   float volume = MAX_GAME_VOLUME;
   bool f_volatile, f_lava;
   bool f_forcefield;
@@ -1295,7 +1298,7 @@ void collide_player_and_wall(object *playerobj, float hitspeed, int hitseg, int 
     CheckTrigger(hitseg, hitwall, playerobj, TT_COLLIDE);
     tmap = Rooms[hitseg].faces[hitwall].tmap;
   } else {
-    tmap = Terrain_tex_seg[Terrain_seg[CELLNUM(hitseg)].texseg_index].tex_index;
+    tmap = Terrain_tex_seg[TerrainTexSeg(CELLNUM(hitseg))].tex_index;
   }
   f_lava = (GameTextures[tmap].flags & TF_LAVA) != 0;
   f_volatile = (GameTextures[tmap].flags & TF_VOLATILE) != 0;
@@ -1409,7 +1412,7 @@ void collide_generic_and_wall(object *genericobj, float hitspeed, int hitseg, in
     CheckTrigger(hitseg, hitwall, genericobj, TT_COLLIDE);
     tmap = Rooms[hitseg].faces[hitwall].tmap;
   } else {
-    tmap = Terrain_tex_seg[Terrain_seg[CELLNUM(hitseg)].texseg_index].tex_index;
+    tmap = Terrain_tex_seg[TerrainTexSeg(CELLNUM(hitseg))].tex_index;
   }
   f_forcefield = (GameTextures[tmap].flags & TF_FORCEFIELD) != 0;
   f_volatile = (GameTextures[tmap].flags & TF_VOLATILE) != 0;
@@ -1706,6 +1709,7 @@ void bump_obj_against_fixed(object *obj, vector *collision_point, vector *collis
 
 void bump_two_objects(object *object0, object *object1, vector *collision_point, vector *collision_normal,
                       int damage_flag) {
+  AsPlayer as(object0);
   object *t = nullptr;
   object *other = nullptr;
 
@@ -2065,6 +2069,7 @@ void collide_player_and_player(object *p1, object *p2, vector *collision_point, 
 
 void collide_generic_and_player(object *robotobj, object *playerobj, vector *collision_point, vector *collision_normal,
                                 bool f_reverse_normal, fvi_info *hit_info) {
+  AsPlayer as(playerobj);
   if (f_reverse_normal)
     *collision_normal *= -1.0f;
 
@@ -2102,6 +2107,11 @@ void collide_generic_and_player(object *robotobj, object *playerobj, vector *col
       scalar = 0; // don't make collide sound
     }
   }
+
+#ifdef __DREAMCAST__
+  if (playerobj == Player_object && ForceIsEnabled())
+    DoForceForWall(playerobj, speed, 0, 0, collision_normal);
+#endif
 
   if (scalar > .01 || (robotobj->mtype.phys_info.flags & PF_LOCK_MASK)) {
     pos_state cur_pos;

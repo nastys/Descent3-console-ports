@@ -319,6 +319,19 @@ void NewUIClose();
 void DoWaitMessage(bool enable, const char *message = nullptr);
 void DoWaitPopup(bool enable, const char *message = nullptr);
 
+// Tells that something is being saved for as long as it exists, on the Dreamcast, where that takes a while
+struct saving_notice {
+#ifdef __DREAMCAST__
+  saving_notice(); // to where settings go
+  explicit saving_notice(bool to_sd_card);
+  ~saving_notice();
+  static void DrawAgain(); // if there is one, after something else has been on the screen
+#else
+  saving_notice() {}
+#endif
+  saving_notice(const saving_notice &) = delete;
+};
+
 //	puts up a message box with a title and message.
 int DoMessageBox(const char *title, const char *msg, int type, ddgr_color title_color = UICOL_WINDOW_TITLE,
                  ddgr_color text_color = UICOL_TEXT_NORMAL);

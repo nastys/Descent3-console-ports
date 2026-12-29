@@ -319,6 +319,16 @@ struct sound_file_info {
   int sample_length;    // Length of sound in samples
   int np_sample_length; // non-padded
 
+#ifdef __DREAMCAST__
+  // The samples are in sound memory instead, see aica_mixer.h
+  uint32_t aica_address; // 0 if not loaded
+  uint32_t aica_last_use;
+  int aica_length; // in samples there, which is less for very long sounds
+
+  bool has_data() const { return aica_address != 0; }
+#else
+  bool has_data() const { return sample_16bit != nullptr || sample_8bit != nullptr; }
+#endif
 };
 
 struct sound_info {

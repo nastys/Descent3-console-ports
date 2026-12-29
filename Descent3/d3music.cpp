@@ -20,6 +20,9 @@
 #include "log.h"
 #include "music.h"
 #include "pserror.h"
+#ifdef __DREAMCAST__
+#include "demofile.h"
+#endif
 
 // generic constants
 #define MUSIC_IDLE_TIME 240.0f // how many seconds before background music silences.
@@ -358,6 +361,11 @@ void D3MusicSongSelector() {
 
     switch (MusicAI.cur_song) {
     case OMS_THEME_TYPE_NONE:
+#ifdef __DREAMCAST__
+      // The introduction is over. Demos from before the music got recorded lack what would have started the next one.
+      if (Demo_flags == DF_PLAYBACK && MusicAI.pending_region == -1 && Music_seq.GetCurrentRegion() == 0)
+        MusicAI.pending_region = 1;
+#endif
       if (MusicAI.pending_region > -1) {
         LOG_DEBUG << "D3MUSIC: new region request processed.";
         MusicAI.cur_song = OMS_THEME_TYPE_IDLE;

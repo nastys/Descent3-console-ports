@@ -912,8 +912,13 @@ static bool fvi_zero_rad;
 // Unordered list of rooms and terrain cells that this fvi call visited.
 // DAJ changed to ushorts to save memory
 static uint16_t fvi_rooms_visited[MAX_ROOMS];         // This should be a small number (100 to 1000)
-static uint16_t fvi_cells_visited[MAX_CELLS_VISITED]; // Use this so that we do not have to use 256x256 elements
-static uint16_t fvi_cells_obj_visited[MAX_CELLS_VISITED];
+#ifdef __DREAMCAST__
+#define MAX_CELLS_LISTED 1024 // if there are more, then the lists of visited cells are cleared entirely
+#else
+#define MAX_CELLS_LISTED MAX_CELLS_VISITED
+#endif
+static uint16_t fvi_cells_visited[MAX_CELLS_LISTED]; // Use this so that we do not have to use 256x256 elements
+static uint16_t fvi_cells_obj_visited[MAX_CELLS_LISTED];
 
 // Fvi wall collision stuff
 static float fvi_wall_sphere_rad;
@@ -1980,6 +1985,9 @@ int fvi_QuickDistFaceList(int init_room_index, vector *pos, float rad, fvi_face_
     vector *region_min = cur_room->bbf_list_min_xyz;
     vector *region_max = cur_room->bbf_list_max_xyz;
     int16_t **bbf_list_ptr = cur_room->bbf_list;
+#ifdef __DREAMCAST__
+    const face_steps_box steps_box(min_xyz, max_xyz);
+#endif
 
     // Do the actual wall collsion stuff here!
     for (int test1 = 0; test1 < num_bbf_regions; test1++) {
@@ -1997,6 +2005,10 @@ int fvi_QuickDistFaceList(int init_room_index, vector *pos, float rad, fvi_face_
           int portal_num;
           int connect_room;
 
+#ifdef __DREAMCAST__
+          if (steps_box.Misses(cur_room->faces[i].min_xyz, cur_room->faces[i].max_xyz))
+            continue;
+#endif
           if (!room_manual_AABB(&cur_room->faces[i], &min_xyz, &max_xyz))
             continue;
 
@@ -2162,6 +2174,11 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
           if (num_objects >= max_elements)
             break;
 
+          if (!ObjBoxOverlaps(cur_obj_index, fvi_min_xyz, fvi_max_xyz)) {
+            cur_obj_index = ObjNext(cur_obj_index);
+            continue;
+          }
+
           if ((f_include_non_collide_objects) || CollisionRayResult[Objects[cur_obj_index].type] != RESULT_NOTHING) {
             if (!f_only_players_and_ais || Objects[cur_obj_index].type == OBJ_PLAYER ||
                 Objects[cur_obj_index].ai_info) {
@@ -2175,7 +2192,7 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
             }
           }
 
-          cur_obj_index = Objects[cur_obj_index].next;
+          cur_obj_index = ObjNext(cur_obj_index);
         }
 
         if (num_objects >= max_elements)
@@ -2234,6 +2251,11 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
       while (cur_obj_index > -1) {
         if (num_objects >= max_elements)
           break;
+        if (!ObjBoxOverlaps(cur_obj_index, fvi_min_xyz, fvi_max_xyz)) {
+          cur_obj_index = ObjNext(cur_obj_index);
+          continue;
+        }
+
         if ((f_include_non_collide_objects) || CollisionRayResult[Objects[cur_obj_index].type] != RESULT_NOTHING) {
           if (!f_only_players_and_ais || Objects[cur_obj_index].type == OBJ_PLAYER || Objects[cur_obj_index].ai_info) {
             if (!(f_lightmap_only && (Objects[cur_obj_index].lighting_render_type != LRT_LIGHTMAPS))) {
@@ -2245,7 +2267,7 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
           }
         }
 
-        cur_obj_index = Objects[cur_obj_index].next;
+        cur_obj_index = ObjNext(cur_obj_index);
       }
 
       if (num_objects >= max_elements)
@@ -2271,10 +2293,21 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
 
         i = cur_room->portals[x].portal_face;
 
+#ifdef __DREAMCAST__
+        // The face may not be in real memory
+        const portal &p = cur_room->portals[x];
+        if (fvi_wall_max_xyz.y() < p.min_xyz.y() || p.max_xyz.y() < fvi_wall_min_xyz.y() ||
+            fvi_wall_max_xyz.x() < p.min_xyz.x() || p.max_xyz.x() < fvi_wall_min_xyz.x() ||
+            fvi_wall_max_xyz.z() < p.min_xyz.z() || p.max_xyz.z() < fvi_wall_min_xyz.z())
+          continue;
+
+        portal_num = x;
+#else
         if (!room_movement_AABB(&cur_room->faces[i]))
           continue;
 
         portal_num = cur_room->faces[i].portal_num;
+#endif
         connect_room = cur_room->portals[portal_num].croom;
 
         // If the conect_room is not a terrain cell and we still have a slot in the next room list...
@@ -2304,6 +2337,27 @@ int fvi_QuickDistObjectList(vector *pos, int init_room_index, float rad, int16_t
 
   return num_objects;
 }
+
+#ifdef __DREAMCAST__
+// Whether a point is in the box around all faces of a room. If not, then it can't be in the room
+static bool InRoomBox(const vector &pos, const room &rp) {
+  uint8_t sides = 0;
+  for (int i = 0; i < rp.num_bbf_regions && sides != 0x3f; i++) {
+    const vector &low = rp.bbf_list_min_xyz[i], &high = rp.bbf_list_max_xyz[i];
+    sides |= (low.x() <= pos.x()) | (low.y() <= pos.y()) << 1 | (low.z() <= pos.z()) << 2 | (high.x() >= pos.x()) << 3 |
+             (high.y() >= pos.y()) << 4 | (high.z() >= pos.z()) << 5;
+  }
+  return sides == 0x3f;
+}
+
+// Whether the ray from a point towards -x -y -z passes by a box
+static bool DiagonalMisses(const vector &pos, const vector &low, const vector &high) {
+  const float margin = 0.5f;
+  const float first = std::max({pos.x() - high.x(), pos.y() - high.y(), pos.z() - high.z(), 0.0f});
+  const float last = std::min({pos.x() - low.x(), pos.y() - low.y(), pos.z() - low.z()});
+  return first > last + margin;
+}
+#endif
 
 bool fvi_QuickRoomCheck(vector *pos, room *cur_room, bool try_again) {
   vector hit_point; // where we hit
@@ -2367,6 +2421,9 @@ internal_try_again:
   vector *region_min = cur_room->bbf_list_min_xyz;
   vector *region_max = cur_room->bbf_list_max_xyz;
   int16_t **bbf_list_ptr = cur_room->bbf_list;
+#ifdef __DREAMCAST__
+  const face_steps_box steps_box(min_xyz, max_xyz);
+#endif
 
   // Do the actual wall collsion stuff here!
   for (int test1 = 0; test1 < num_bbf_regions; test1++) {
@@ -2374,6 +2431,10 @@ internal_try_again:
       if (region_min->x() > max_xyz.x() || region_min->y() > max_xyz.y() || region_min->z() > max_xyz.z() ||
           region_max->x() < min_xyz.x() || region_max->y() < min_xyz.y() || region_max->z() < min_xyz.z())
         goto skip_region;
+#ifdef __DREAMCAST__
+      if (try_again && DiagonalMisses(*pos, *region_min, *region_max))
+        goto skip_region;
+#endif
 
       int16_t *cur_face_index_ptr = *bbf_list_ptr;
 
@@ -2388,9 +2449,18 @@ internal_try_again:
         int16_t count;
         bool f_backface;
 
+#ifdef __DREAMCAST__
+        if (steps_box.Misses(cur_room->faces[i].min_xyz, cur_room->faces[i].max_xyz))
+          continue;
+#endif
         if (cur_room->faces[i].flags & FF_NOT_SHELL)
           continue;
 
+#ifdef __DREAMCAST__
+        // The box around this ray covers an eighth of the level
+        if (try_again && DiagonalMisses(*pos, cur_room->faces[i].min_xyz, cur_room->faces[i].max_xyz))
+          continue;
+#endif
         if (!room_manual_AABB(&cur_room->faces[i], &min_xyz, &max_xyz))
           continue;
 
@@ -2830,7 +2900,23 @@ int fvi_FindIntersection(fvi_query *fq, fvi_info *hit_data, bool no_subdivision)
     } else {
       bool f_found_room = false;
 
+#ifdef __DREAMCAST__
+      // All rooms behind doors next to the room count as visited, but hardly ever contain the point. Without another room to
+      // choose, the first one is also the result if the point isn't in any
+      if (fvi_num_cells_visited == 0) {
+        for (i = 1; i < fvi_num_rooms_visited && !InRoomBox(hit_data->hit_pnt, Rooms[fvi_rooms_visited[i]]); i++)
+          ;
+        if (i >= fvi_num_rooms_visited) {
+          f_found_room = true;
+          hit_data->hit_room = fvi_rooms_visited[0];
+        }
+      }
+#endif
       for (i = 0; i < fvi_num_rooms_visited && !f_found_room; i++) {
+#ifdef __DREAMCAST__
+        if (!InRoomBox(hit_data->hit_pnt, Rooms[fvi_rooms_visited[i]]))
+          continue;
+#endif
         if (!(Rooms[fvi_rooms_visited[i]].flags & RF_EXTERNAL))
           if (fvi_QuickRoomCheck(&hit_data->hit_pnt, &Rooms[fvi_rooms_visited[i]])) {
             f_found_room = true;
@@ -2873,11 +2959,15 @@ int fvi_FindIntersection(fvi_query *fq, fvi_info *hit_data, bool no_subdivision)
   }
 
   // Clean up the visit list bits
-  for (i = 0; i < fvi_num_cells_visited; i++) {
+  if (fvi_num_cells_visited > MAX_CELLS_LISTED)
+    memset(fvi_terrain_visit_list, 0, sizeof(fvi_terrain_visit_list));
+  for (i = 0; i < std::min(fvi_num_cells_visited, MAX_CELLS_LISTED); i++) {
     fvi_terrain_visit_list[fvi_cells_visited[i] >> 3] = 0;
   }
 
-  for (i = 0; i < fvi_num_cells_obj_visited; i++) {
+  if (fvi_num_cells_obj_visited > MAX_CELLS_LISTED)
+    memset(fvi_terrain_obj_visit_list, 0, sizeof(fvi_terrain_obj_visit_list));
+  for (i = 0; i < std::min(fvi_num_cells_obj_visited, MAX_CELLS_LISTED); i++) {
     fvi_terrain_obj_visit_list[fvi_cells_obj_visited[i] >> 3] = 0;
   }
 
@@ -3322,6 +3412,9 @@ int object_intersects_wall(object *objp) {
 }
 
 void check_hit_obj(int objnum) {
+  if (!ObjBoxOverlaps(objnum, fvi_min_xyz, fvi_max_xyz))
+    return;
+
   vector hit_point;
   float cur_dist;
   const object *obj = &Objects[objnum];
@@ -3819,21 +3912,23 @@ inline void check_terrain_node(int cur_node, bool f_check_local_nodes, bool f_ch
     ASSERT(cur_node >= 0 && cur_node < TERRAIN_WIDTH * TERRAIN_DEPTH);
     ASSERT(fvi_num_cells_obj_visited < MAX_CELLS_VISITED);
     fvi_terrain_obj_visit_list[cur_node >> 3] |= 0x01 << (cur_node % 8);
-    fvi_cells_obj_visited[fvi_num_cells_obj_visited] = cur_node;
+    if (fvi_num_cells_obj_visited < MAX_CELLS_LISTED)
+      fvi_cells_obj_visited[fvi_num_cells_obj_visited] = cur_node;
     fvi_num_cells_obj_visited++;
 
     if (fvi_query_ptr->flags & FQ_CHECK_OBJS) {
-      for (objnum = Terrain_seg[cur_node].objects; objnum != -1; objnum = Objects[objnum].next) {
+      for (objnum = Terrain_seg[cur_node].objects; objnum != -1; objnum = ObjNext(objnum)) {
         ASSERT(objnum != -1);
-        if (!(Objects[objnum].flags & OF_BIG_OBJECT))
+        if (ObjBoxOverlaps(objnum, fvi_min_xyz, fvi_max_xyz) && !(Objects[objnum].flags & OF_BIG_OBJECT))
           check_hit_obj(objnum);
       }
     } else {
 
       if (!(fvi_query_ptr->flags & FQ_IGNORE_EXTERNAL_ROOMS))
-        for (objnum = Terrain_seg[cur_node].objects; objnum != -1; objnum = Objects[objnum].next) {
+        for (objnum = Terrain_seg[cur_node].objects; objnum != -1; objnum = ObjNext(objnum)) {
           ASSERT(objnum != -1);
-          if ((Objects[objnum].type == OBJ_ROOM) && !(Objects[objnum].flags & OF_BIG_OBJECT))
+          if (ObjBoxOverlaps(objnum, fvi_min_xyz, fvi_max_xyz) && (Objects[objnum].type == OBJ_ROOM) &&
+              !(Objects[objnum].flags & OF_BIG_OBJECT))
             check_hit_obj(objnum);
         }
     }
@@ -3850,7 +3945,8 @@ inline void check_terrain_node(int cur_node, bool f_check_local_nodes, bool f_ch
 
     // Mark the current node as visited
     fvi_terrain_visit_list[cur_node >> 3] |= 0x01 << (cur_node % 8);
-    fvi_cells_visited[fvi_num_cells_visited] = cur_node;
+    if (fvi_num_cells_visited < MAX_CELLS_LISTED)
+      fvi_cells_visited[fvi_num_cells_visited] = cur_node;
     fvi_num_cells_visited++;
 
     if (((float)Terrain_max_height_int[6][lod_z * (TERRAIN_WIDTH >> 2) + lod_x] * TERRAIN_HEIGHT_INCREMENT +
@@ -4392,7 +4488,7 @@ void fvi_rooms_objs(void) {
     ASSERT((fvi_visit_list[ROOMNUM(cur_room) >> 3] & (0x01 << (ROOMNUM(cur_room) % 8))) != 0);
     ASSERT(ROOMNUM(cur_room) >= 0 && ROOMNUM(cur_room) <= Highest_room_index && cur_room->used);
 
-    for (objnum = cur_room->objects; objnum != -1; objnum = Objects[objnum].next) {
+    for (objnum = cur_room->objects; objnum != -1; objnum = ObjNext(objnum)) {
       ASSERT(objnum != -1);
       check_hit_obj(objnum);
     }
@@ -4579,6 +4675,9 @@ int fvi_room(int room_index, int from_portal, int room_obj) {
           goto skip_region;
 
         int16_t *cur_face_index_ptr = *bbf_list_ptr;
+#ifdef __DREAMCAST__
+        const face_steps_box steps_box(fvi_wall_min_xyz, fvi_wall_max_xyz);
+#endif
 
         for (int sort_list_cur = 0; sort_list_cur < (*num_faces_ptr); sort_list_cur++) {
           vector face_normal;
@@ -4595,8 +4694,12 @@ int fvi_room(int room_index, int from_portal, int room_obj) {
           cur_face = &cur_room->faces[*cur_face_index_ptr];
           cur_face_index_ptr++;
 
-          const vector *cf_max = &cur_face->max_xyz;
-          const vector *cf_min = &cur_face->min_xyz;
+#ifdef __DREAMCAST__
+          if (steps_box.Misses(cur_face->min_xyz, cur_face->max_xyz))
+            continue;
+#endif
+          const vector cf_max_value = cur_face->max_xyz, *cf_max = &cf_max_value;
+          const vector cf_min_value = cur_face->min_xyz, *cf_min = &cf_min_value;
 
           if (cf_min->x() > fvi_wall_max_xyz.x() || cf_min->y() > fvi_wall_max_xyz.y() || cf_min->z() > fvi_wall_max_xyz.z() ||
               cf_max->x() < fvi_wall_min_xyz.x() || cf_max->y() < fvi_wall_min_xyz.y() || cf_max->z() < fvi_wall_min_xyz.z())

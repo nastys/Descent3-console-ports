@@ -76,7 +76,7 @@
 #include "pserror.h"
 
 int Num_events = 0;
-game_event GameEvent[MAX_EVENTS];
+game_event GameEvent[MAX_EVENTS] VM_BSS;
 
 // Inits the event system
 void InitEvents() {

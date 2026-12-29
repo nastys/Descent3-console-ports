@@ -175,6 +175,9 @@ protected:
   virtual void OnDestroy();             // override: behavior when gadget is destroyed.
   virtual void OnUserProcess();         // override: behavior when gadget is processed
   virtual void OnSelect();
+#ifdef __DREAMCAST__
+  bool MarksFocus() const override { return true; }
+#endif
 };
 //	Main Menu Interface Object
 

@@ -871,8 +871,8 @@ void RenderHUDQuad(int x, int y, int w, int h, float u0, float v0, float u1, flo
   else
     rend_SetAlphaType(AT_CONSTANT_TEXTURE);
 
-  x = HUD_X(x);
-  y = HUD_Y(y);
+  x = HUD_X(x) + Hud_shift_x;
+  y = HUD_Y(y) + Hud_shift_y;
   w = HUD_X(w);
   h = HUD_Y(h);
 
@@ -908,8 +908,8 @@ void RenderHUDTextFlagsNoFormat(int flags, ddgr_color col, uint8_t alpha, int sa
 
   grtext_SetColor(col);
 
-  x = HUD_X(x);
-  y = HUD_Y(y);
+  x = HUD_X(x) + Hud_shift_x;
+  y = HUD_Y(y) + Hud_shift_y;
 
   for (i = 0; i < sat_count + 1; i++) {
     if (flags & HUDTEXT_CENTERED)
@@ -938,8 +938,8 @@ void RenderHUDTextFlags(int flags, ddgr_color col, uint8_t alpha, int sat_count,
 
   grtext_SetColor(col);
 
-  x = HUD_X(x);
-  y = HUD_Y(y);
+  x = HUD_X(x) + Hud_shift_x;
+  y = HUD_Y(y) + Hud_shift_y;
 
   for (i = 0; i < sat_count + 1; i++) {
     if (flags & HUDTEXT_CENTERED)

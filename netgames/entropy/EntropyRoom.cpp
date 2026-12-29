@@ -78,7 +78,7 @@ bool PaintRoomWithTexture(int text, int roomnum) {
     }
   }
 
-  texture *GameTextures = DMFCBase->GetGameTextures();
+  texture_table GameTextures = DMFCBase->GetGameTextures();
   dRooms[roomnum].room_change_flags |= RCF_TEXTURE;
 
   for (t = 0; t < dRooms[roomnum].num_faces; t++) {

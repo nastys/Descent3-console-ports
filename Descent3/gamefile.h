@@ -21,6 +21,7 @@
 
 #include "pstypes.h"
 #include "manage.h"
+#include "paged_array.h"
 
 #define MAX_GAMEFILES 1500
 
@@ -31,7 +32,11 @@ struct gamefile {
 };
 
 extern int Num_gamefiles;
+#ifdef __DREAMCAST__
+extern paged_array<gamefile, MAX_GAMEFILES> Gamefiles;
+#else
 extern gamefile Gamefiles[MAX_GAMEFILES];
+#endif
 
 // Sets all gamefiles to unused
 void InitGamefiles();

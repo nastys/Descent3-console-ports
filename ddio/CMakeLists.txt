@@ -14,14 +14,14 @@ set(CPPS
   ddio.cpp
   file.cpp
   key.cpp
-  lnxforcefeedback.cpp
+  $<IF:$<PLATFORM_ID:dreamcast>,${PROJECT_SOURCE_DIR}/dreamcast/rumble.cpp,lnxforcefeedback.cpp>
   lnxio.cpp
   sdljoy.cpp
   lnxkey.cpp
   lnxmouse.cpp
   lnxkey_sdl.cpp
   sdlcontroller.cpp
-  $<$<PLATFORM_ID:Darwin,Linux,OpenBSD>:
+  $<$<PLATFORM_ID:Darwin,Linux,OpenBSD,dreamcast>:
     lnxfile.cpp
   >
   $<$<PLATFORM_ID:Windows>:

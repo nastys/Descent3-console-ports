@@ -95,7 +95,7 @@
 IDMFC *DMFCBase;
 static IDmfcStats *dstat;
 
-static object *dObjects;
+static object_table dObjects;
 static player *dPlayers;
 static room *dRooms;
 static netplayer *dNetPlayers;

@@ -20,8 +20,10 @@
 #define PSBITMAP_H
 
 #include <filesystem>
+#include <functional>
 
 #include "cfile.h"
+#include "paged_array.h"
 #include "crossplat.h" //needed for stricmp's throughout bitmap lib
 
 #define MAX_BITMAPS 5000
@@ -71,7 +73,12 @@ struct chunked_bitmap {
   int w, h;      // width and height in square bitmaps.
   int *bm_array; // array of bitmap handles.
 };
+#ifdef __DREAMCAST__
+inline void bm_InitUnused(bms_bitmap &bm) { bm.cache_slot = -1; }
+extern paged_array<bms_bitmap, MAX_BITMAPS, 6, bm_InitUnused> GameBitmaps;
+#else
 extern bms_bitmap GameBitmaps[MAX_BITMAPS];
+#endif
 extern uint32_t Bitmap_memory_used;
 
 // Sets all the bitmaps to unused
@@ -146,6 +153,44 @@ bool bm_CreateChunkedBitmap(int bm_handle, chunked_bitmap *chunk);
 void bm_DestroyChunkedBitmap(chunked_bitmap *chunk);
 //	simply frees up a bitmap
 void bm_FreeBitmapData(int handle);
+#ifdef __DREAMCAST__
+// Frees the pixels of a bitmap that is in video memory, if they can be read from its file again. Unlike
+// bm_FreeBitmapData() everything else about the bitmap stays available. bm_data() reads the pixels back in.
+void bm_DropPixels(int handle);
+
+// Says that the pixels of a bitmap are those of an image inside a larger file, scaled if the size is different.
+void bm_SetPixelSource(int handle, const char *file, int offset, int mipped, int format = BITMAP_FORMAT_1555);
+
+// Like bm_data(), for when the pixels won't be changed. After bm_data() they are no longer known to be like the file's.
+const uint16_t *bm_ReadOnlyData(int handle, int miplevel);
+
+// Says where the pixels of a bitmap can be read, for those that are the same as in a file. Returns false for others.
+struct bm_file_source {
+  const char *file;
+  int offset;
+  bool wants_mips, wants_4444; // only for what hasn't been read yet, which has no size or format either
+  bool known;                  // whether it has those
+};
+bool bm_GetFileSource(int handle, bm_file_source *source);
+
+// Does what reading the pixels would, but for the pixels, as the renderer has found them somewhere else.
+void bm_SetAsRead(int handle, int w, int h, int format, bool mipped);
+
+// Lets the renderer free the pixels once they are in video memory. If they are needed, it copies them back.
+void bm_KeepInVideoMemory(int handle);
+bool bm_IsKeptInVideoMemory(int handle);
+extern bool (*bm_RestorePixels)(int handle);
+// Sends the pixels to video memory now. Null while there is no renderer.
+extern void (*bm_MoveToVideoMemory)(int handle);
+
+// Makes a bitmap that takes up no memory until its pixels are first asked for
+int bm_AllocLateBitmap(int w, int h);
+
+// Reads an OGF file row by row from the top, for large images there isn't room for. Returns false if it can't.
+bool bm_ReadRows(const char *filename, const std::function<void(int y, const uint16_t *pixels, int w)> &use);
+#else
+inline const uint16_t *bm_ReadOnlyData(int handle, int miplevel) { return bm_data(handle, miplevel); }
+#endif
 // Returns the format of this bitmap
 int bm_format(int handle);
 // Returns the number of mipmap levels

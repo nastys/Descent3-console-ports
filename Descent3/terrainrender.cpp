@@ -2480,9 +2480,9 @@ void RotateTerrainList(int cellcount, bool from_automap) {
     if (StateLimited || from_automap) // Setup for sorting later
     {
       int unique_id;
-      unique_id = Terrain_tex_seg[Terrain_seg[t].texseg_index].tex_index;
+      unique_id = Terrain_tex_seg[TerrainTexSeg(t)].tex_index;
       State_elements[i].facenum = i;
-      State_elements[i].sort_key = unique_id + (Terrain_seg[t].lm_quad << 24);
+      State_elements[i].sort_key = unique_id + (TerrainLightmapQuad(t) << 24);
     }
   }
   for (i = 0; i < cellcount; i++) {
@@ -2611,7 +2611,7 @@ void DisplayTerrainList(int cellcount, bool from_automap) {
       if (ul == 0 && lr == 0)
         goto draw_objects;
 
-      bm_handle = GetTextureBitmap(Terrain_tex_seg[Terrain_seg[t].texseg_index].tex_index, 0);
+      bm_handle = GetTextureBitmap(Terrain_tex_seg[TerrainTexSeg(t)].tex_index, 0);
 
       if (UseHardware) {
         if (draw_lightmap)
@@ -2885,7 +2885,7 @@ int DrawTerrainTrianglesHardware(int index, int bm_handle, int upper_left, int l
   int points_this_triangle = 0;
 
   terrain_segment *tseg = &Terrain_seg[n];
-  terrain_tex_segment *texseg = &Terrain_tex_seg[tseg->texseg_index];
+  terrain_tex_segment *texseg = &Terrain_tex_seg[TerrainTexSeg(n)];
   int rotator = texseg->rotation & 0x0F;
   int tile = texseg->rotation >> 4;
   int simplemul = 1 << ((MAX_TERRAIN_LOD - 1) - lod);
@@ -3083,7 +3083,7 @@ int DrawTerrainTrianglesHardware(int index, int bm_handle, int upper_left, int l
   }
 
   rend_SetOverlayType(OT_BLEND);
-  rend_SetOverlayMap(TerrainLightmaps[tseg->lm_quad]);
+  rend_SetOverlayMap(TerrainLightmaps[TerrainLightmapQuad(n)]);
 
   // Make sure the triangle faces us and if so draw
   // Upper left triangle
@@ -3138,7 +3138,7 @@ int DrawTerrainTrianglesHardwareNoLight(int index, int bm_handle, int upper_left
   int points_this_triangle = 0;
 
   terrain_segment *tseg = &Terrain_seg[n];
-  terrain_tex_segment *texseg = &Terrain_tex_seg[tseg->texseg_index];
+  terrain_tex_segment *texseg = &Terrain_tex_seg[TerrainTexSeg(n)];
   int rotator = texseg->rotation & 0x0F;
   int tile = texseg->rotation >> 4;
   int simplemul = 1 << ((MAX_TERRAIN_LOD - 1) - lod);
@@ -3544,7 +3544,7 @@ void DrawTerrainLightmapsHardware(int index, int upper_left, int lower_right) {
     points_this_triangle = point_count;
   }
 
-  g3_DrawPoly(points_this_triangle, slist, TerrainLightmaps[tseg->lm_quad], MAP_TYPE_LIGHTMAP);
+  g3_DrawPoly(points_this_triangle, slist, TerrainLightmaps[TerrainLightmapQuad(n)], MAP_TYPE_LIGHTMAP);
 #if (!defined(RELEASE) || defined(NEWEDITOR))
   if (OUTLINE_ON(OM_TERRAIN))
     DrawTerrainOutline(n, points_this_triangle, slist);
@@ -3562,7 +3562,7 @@ draw_lower_right:
   slist[2] = &base[2];
   points_this_triangle = 3;
 
-  g3_DrawPoly(points_this_triangle, slist, TerrainLightmaps[tseg->lm_quad], MAP_TYPE_LIGHTMAP);
+  g3_DrawPoly(points_this_triangle, slist, TerrainLightmaps[TerrainLightmapQuad(n)], MAP_TYPE_LIGHTMAP);
 
 #if (!defined(RELEASE) || defined(NEWEDITOR))
   if (OUTLINE_ON(OM_TERRAIN))

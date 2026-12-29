@@ -734,7 +734,7 @@ int ObjInitGeneric(object *objp, bool reinit) {
   // Deal with deleted type
   if (obj_info->type == OBJ_NONE) {
     int i;
-    for (i = 0, obj_info = Object_info; i < MAX_OBJECT_IDS; i++, obj_info) { // find other object of same type
+    for (i = 0, obj_info = &Object_info[0]; i < MAX_OBJECT_IDS; i++) { // find other object of same type
       if (Object_info[i].type == objp->type)
         break;
     }
@@ -1188,6 +1188,9 @@ int ObjInit(object *objp, int type, int id, int handle, vector *pos, float creat
   objp->generic_nonvis_flags = 0;
   objp->generic_sent_nonvis = 0;
   objp->name = nullptr;
+#ifdef __DREAMCAST__
+  ObjNameChanged(objp);
+#endif
   objp->custom_default_script_name = nullptr;
   objp->custom_default_module_name = nullptr;
   objp->contains_type = -1;
@@ -1204,7 +1207,9 @@ int ObjInit(object *objp, int type, int id, int handle, vector *pos, float creat
 void ObjReInitAll() {
   int objnum;
   object *objp;
-  for (objnum = 0, objp = Objects; objnum <= Highest_object_index; objnum++, objp++)
+  for (objnum = 0; objnum <= Highest_object_index; objnum++) {
+    objp = &Objects[objnum];
     if (objp->type != OBJ_NONE)
       ObjInitTypeSpecific(objp, 1);
+  }
 }

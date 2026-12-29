@@ -19,6 +19,9 @@
 #include "3d.h"
 #include "HardwareInternal.h"
 #include <string.h>
+#ifdef __DREAMCAST__
+#include "HardwareSH4.h"
+#endif
 
 extern vector Clip_plane_point;
 // code a point.  fills in the p3_codes field of the point, and returns the codes
@@ -78,10 +81,48 @@ void g3_ProjectPoint(g3Point *p) {
   if (p->p3_flags & PF_PROJECTED || p->p3_codes & CC_BEHIND)
     return;
 
-  float one_over_z = 1.0 / p->p3_z;
+  float one_over_z = 1.0f / p->p3_z;
   p->p3_sx = Window_w2 + (p->p3_x * (Window_w2 * one_over_z));
   p->p3_sy = Window_h2 - (p->p3_y * (Window_h2 * one_over_z));
   p->p3_flags |= PF_PROJECTED;
+}
+
+void g3_RotatePoints(g3Point *dest, vector *src, int count, bool project) {
+#ifdef __DREAMCAST__
+  if (!Clip_custom && SH4_Same_scale) {
+    SH4_LoadMatrix();
+    const float w2 = Window_w2, h2 = Window_h2, far_z = Far_clip_z;
+    const int16_t id = static_cast<int16_t>(SH4_Matrix_id);
+    for (int i = 0; i < count; i++) {
+      g3Point &p = dest[i];
+      __builtin_prefetch(&src[i + 3]);
+      float x, y, z;
+      SH4_Transform(src[i], &x, &y, &z);
+      p.p3_vecPreRot = src[i];
+      p.p3_x = x;
+      p.p3_y = y;
+      p.p3_z = z;
+      p.p3_pad = id;
+      const float neg = -z;
+      const uint8_t cc = (x < neg) * CC_OFF_LEFT | (x > z) * CC_OFF_RIGHT | (y < neg) * CC_OFF_BOT |
+                         (y > z) * CC_OFF_TOP | (z > far_z) * CC_OFF_FAR | (z < 0) * CC_BEHIND;
+      p.p3_codes = cc;
+      p.p3_flags = PF_ORIGPOINT | PF_TRANSFORMED;
+      if (project && !(cc & CC_BEHIND) && z > 0) {
+        const float one_over_z = SH4_Reciprocal(z);
+        p.p3_sx = w2 + x * (w2 * one_over_z);
+        p.p3_sy = h2 - y * (h2 * one_over_z);
+        p.p3_flags = PF_ORIGPOINT | PF_TRANSFORMED | PF_PROJECTED;
+      }
+    }
+    return;
+  }
+#endif
+  for (int i = 0; i < count; i++) {
+    g3_RotatePoint(&dest[i], &src[i]);
+    if (project)
+      g3_ProjectPoint(&dest[i]);
+  }
 }
 
 // from a 2d point, compute the vector through that point

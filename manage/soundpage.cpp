@@ -352,8 +352,7 @@ int mng_FindSpecificSoundPage(char *name, mngs_sound_page *soundpage, int offset
     Int3();
     return 0;
   }
-  if (offset)
-    cfseek(infile, offset, SEEK_SET);
+  mng_SeekToPage(infile, PAGETYPE_SOUND, name, offset);
 
   // Read in the entire page file until we find the page we want
   while (!done) {

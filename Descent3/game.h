@@ -276,6 +276,14 @@ extern renderer_type PreferredRenderer;
 // State variables for our renderer
 extern rendering_state Render_state;
 extern renderer_preferred_state Render_preferred_state;
+#ifdef __DREAMCAST__
+// The picture always has 640x480 pixels. Wide televisions stretch it, so the 3D views have to show more at the sides. The
+// other way to get a wide picture is to leave the top and bottom of a normal television black.
+enum { SHAPE_NORMAL, SHAPE_16_9_TV, SHAPE_16_10_TV, SHAPE_16_9_BARS, SHAPE_16_10_BARS, NUM_SCREEN_SHAPES };
+extern int Screen_shape;
+void DC_SetScreenShape(int shape);
+#endif
+
 extern int Render_preferred_bitdepth;
 
 #define GM_SINGLE 1 // Single player game.

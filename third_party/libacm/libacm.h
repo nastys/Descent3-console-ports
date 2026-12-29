@@ -91,6 +91,9 @@ struct ACMStream {
 	int *wrapbuf;
 	int *ampbuf;
 	int *midbuf;			/* pointer into ampbuf */
+#ifdef __DREAMCAST__
+	int amp_step;			/* used in place of ampbuf */
+#endif
 	/* result */
 	unsigned block_ready:1;
 	unsigned file_eof:1;

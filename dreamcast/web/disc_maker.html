@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Descent 3 disc maker</title>
+<meta name="description" content="Makes Dreamcast disc images of Descent 3 from your own copy of the game, on your own computer.">
+<style>
+:root{color-scheme:dark;--ground:#2a070c;--deep:#1a0407;--ink:#fff0df;--soft:#e3b9a3;--sun:#ff7a1c;--light:#ffd447;--line:#6b2420}
+*{box-sizing:border-box;min-width:0}
+html{height:100%}
+body{margin:0;min-height:100%;background:var(--ground);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;overflow-x:clip}
+main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);max-width:1500px;margin:auto}
+.steps{padding:clamp(24px,4vw,56px) clamp(16px,4vw,64px)}
+h1{font-size:clamp(32px,4.4vw,52px);line-height:1.05;margin:0 0 12px;font-weight:750;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:21px;line-height:1.2;margin:0 0 10px}
+p{margin:0 0 12px;max-width:62ch}
+section{margin-top:36px}
+a{color:var(--light)}
+code{font:.93em ui-monospace,Consolas,Menlo,monospace;overflow-wrap:anywhere}
+.soft{color:var(--soft)}
+.drop{border:2px dashed var(--sun);border-radius:14px;padding:20px;background:var(--deep)}
+.drop.over{background:#4a1310;border-style:solid}
+button,.button{font:inherit;font-weight:650;min-height:46px;padding:9px 20px;border-radius:999px;border:0;background:var(--light);color:#2a070c;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
+button.plain{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
+button:hover:not(:disabled),.button:hover{background:#fff0df;color:#2a070c}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.found{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:4px}
+.found li{display:flex;gap:10px;align-items:baseline}
+.found li::before{content:"";flex:none;width:11px;height:11px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--soft)}
+.found li.yes::before{background:var(--light);box-shadow:none}
+.bad{color:#ffb9a0}
+.kinds{display:flex;gap:4px;background:var(--deep);border-radius:999px;padding:4px;width:fit-content;max-width:100%;margin-bottom:14px}
+.kinds label{padding:10px 18px;border-radius:999px;cursor:pointer;text-align:center;line-height:1.25}
+.kinds input,.pick input{position:absolute;opacity:0}
+.kinds label:has(:checked){background:var(--sun);color:#2a070c;font-weight:650}
+.kinds label:has(:focus-visible),.pick label:has(:focus-visible){outline:3px solid var(--ink);outline-offset:2px}
+.pick{display:grid;gap:8px}
+.pick label{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:2px 12px;padding:13px 16px;border-radius:12px;background:var(--deep);cursor:pointer}
+.pick label::before{content:"";grid-row:span 2;width:24px;height:24px;border-radius:7px;box-shadow:inset 0 0 0 2px var(--soft)}
+.pick label:has(:checked)::before{background:var(--light) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232a070c' stroke-width='3.4'%3E%3Cpath d='M5 12.5l5 5 9-11'/%3E%3C/svg%3E");box-shadow:none}
+.pick label:has(:disabled){cursor:default;opacity:.6}
+.pick b{font-weight:650}
+.pick small{grid-column:2/-1;font-size:14px;color:var(--soft)}
+.pick label:has(:disabled) small{color:var(--ink)}
+.bar{height:12px;border-radius:6px;background:var(--deep);overflow:hidden;margin:14px 0 8px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--sun),var(--light))}
+.links{list-style:none;margin:0 0 14px;padding:0;display:grid;gap:8px}
+.links li{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+summary{cursor:pointer;padding:8px 0;color:var(--light)}
+pre{max-height:420px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;padding:14px;border-radius:10px;background:var(--deep);color:var(--ink);font:13px/1.45 ui-monospace,Consolas,Menlo,monospace}
+[hidden]{display:none!important}
+.row:has(#folder:focus-visible) label{outline:3px solid var(--ink);outline-offset:3px}
+.disc{background:var(--sun);color:#2a070c;position:relative;overflow:hidden}
+.stay{position:sticky;top:0;padding:clamp(24px,4vw,56px) clamp(16px,3vw,48px)}
+.disc svg{display:block;width:min(100%,560px);margin:0 auto 20px;overflow:visible}
+.disc h2{margin-bottom:4px}
+.disc p{margin-bottom:8px}
+.parts{list-style:none;margin:0;padding:0}
+.parts li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;padding:5px 0;border-top:1px solid #2a070c40}
+.parts li::before{content:"";width:16px;height:16px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1.5px #2a070c}
+.num{font-variant-numeric:tabular-nums}
+footer{margin-top:44px;padding-top:18px;border-top:1px solid var(--line);font-size:14px;color:var(--soft)}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}.disc{order:-1}.stay{position:static;padding-block:20px}.disc svg{width:min(62vw,300px);margin-bottom:12px}.parts li{padding:3px 0;font-size:15px}}
+@media(max-width:480px){.kinds label{padding:9px 13px;font-size:15px}}
+</style>
+</head>
+<body>
+<main>
+<div class="steps">
+  <h1>Descent 3 disc maker</h1>
+  <p>Turns your copy of Descent 3, or its free demo, into disc images for the Dreamcast. Everything happens on this computer: nothing is uploaded, and this page also works offline.</p>
+
+  <section>
+    <h2>Add the game’s files</h2>
+    <div class="drop" id="drop">
+      <p>Choose the folder where Descent 3 is installed, or drop it here. The browser may ask whether to “upload” the files. That only lets this page read them.</p>
+      <div class="row">
+        <label class="button" for="folder" id="folder-label">Choose folder</label>
+        <input type="file" id="folder" webkitdirectory multiple>
+        <button class="plain" id="add" type="button">Add single files</button>
+        <input type="file" id="files" multiple tabindex="-1" aria-hidden="true">
+      </div>
+      <p class="soft" style="margin:12px 0 0">On Steam: right-click the game, then Manage, Browse local files.</p>
+    </div>
+    <p style="margin:14px 0 0">No copy of the game? Download a demo and add its installer here. You don’t need Linux or Windows for that, nor to install it.</p>
+    <ul>
+      <li><a href="https://archive.org/download/ftp.lokigames.com/ftp.lokigames.com.zip/ftp.lokigames.com%2Fupdates%2Floki_demos%2Fdescent3-demo.run">Demo for Linux</a> (45 MB, from the Internet Archive, which can be slow). It is the most complete one, with an extra ship and player pictures for multiplayer.</li>
+      <li><a href="https://www.moddb.com/downloads/descent-3-demo-2">Demo 2 for Windows</a> (38 MB, from ModDB). It has the same level.</li>
+    </ul>
+    <ul class="found" id="found"></ul>
+    <p class="bad" id="problems" role="status"></p>
+  </section>
+
+  <section>
+    <h2>Choose what to make</h2>
+    <div class="kinds" role="radiogroup" aria-label="Kind of image">
+      <label><input type="radio" name="kind" id="kind-gdi" value="gdi" checked>GDI, for drive replacements</label>
+      <label><input type="radio" name="kind" id="kind-cdi" value="cdi">CDI, for CD-Rs</label>
+    </div>
+    <div class="pick" id="pick"></div>
+    <p class="soft" id="advice" style="margin-top:12px"></p>
+  </section>
+
+  <section>
+    <h2>Make the images</h2>
+    <p id="where"></p>
+    <div class="row">
+      <button id="go" type="button" disabled>Make images</button>
+      <button id="stop" type="button" class="plain" hidden>Cancel</button>
+    </div>
+    <div id="progress" hidden>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progress" id="bar"><i></i></div>
+    </div>
+    <p id="status" role="status"></p>
+    <div id="done" hidden>
+      <ul class="links" id="links"></ul>
+      <p id="next"></p>
+    </div>
+  </section>
+
+  <footer>
+    <p>The images contain the game’s files, so keep them to yourself. The demo’s license allows copies for friends, but not to publish it. This page contains the Dreamcast version of the game’s program, which is free software under the GNU General Public License, version 3, with what comes with its source code. It has none of the files of the retail game or of the demo’s installer. __SOURCE__</p>
+    <p>Made possible by <a href="https://github.com/KallistiOS/KallistiOS">KallistiOS</a>, <a href="https://gitlab.com/simulant/mkdcdisc">mkdcdisc</a>, <a href="http://mc.pp.se/dc/">Marcus Comstedt’s tools</a>, the <a href="https://github.com/DescentDevelopers/Descent3">Descent Developers</a> and others.</p>
+    <details id="credits"><summary>All credits and licenses</summary><pre id="credits-text"></pre></details>
+    <p>Not made, licensed or supported by Sega or the publishers of Descent 3.</p>
+  </footer>
+</div>
+
+<div class="disc"><div class="stay">
+  <svg id="disc" viewBox="0 0 600 600" role="img" aria-label="Where everything lies on the disc"></svg>
+  <h2 id="disc-name"></h2>
+  <p id="disc-size" class="num"></p>
+  <ul class="parts num" id="parts"></ul>
+</div></div>
+</main>
+
+<script type="text/plain" id="program">__PROGRAM__</script>
+<script id="core">
+__CORE__
+</script>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+const list = (a) => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
+
+const NAMES = {
+  gdi: ['Whole game on one image', 'Descent 3 (GDI)'], gdiMain: ['Main game only', 'Descent 3 main game (GDI)'],
+  gdiMerc: ['Mercenary only', 'Descent 3 Mercenary (GDI)'],
+  gdiDemo: ['Demo', 'Descent 3 demo (GDI)'], cdiDemo: ['Demo', 'Descent 3 demo.cdi'],
+  cdiMain: ['Main game', 'Descent 3 main game.cdi'], cdiMerc: ['Mercenary', 'Descent 3 Mercenary.cdi'],
+};
+const MOVIES = { 'intro.mve': 'the intro', 'level1.mve': 'the level 1 movie', 'level5.mve': 'the level 5 movie', 'end.mve': 'the ending',
+  'mi.mve': 'the Mercenary intro', 'me.mve': 'the Mercenary ending', 'dolby1.mv8': 'the Dolby logo',
+  'mayhem.mn3': 'Mayhem', 'chaos.mn3': 'Chaos', 'bsidectf.mn3': 'B-Side CTF', 'bside.mn3': 'B-Side', 'havoc.mn3': 'Havoc' };
+const movieName = (path) => MOVIES[path.split('/').at(-1)];
+const GROUPS = [
+  { name: 'Main game', files: ['d3.hog', ...MAIN], required: true },
+  { name: 'Mercenary', files: MERC },
+  { name: 'Version 1.4 or later (extra1.hog and extra13.hog)', files: ['extra1.hog', 'extra13.hog'] },
+  { name: 'Pilot training', files: ['missions/training.mn3'] },
+  { name: 'Voices', files: ['missions/d3voice1.hog', 'missions/d3voice2.hog'] },
+  { name: 'Extra missions', files: LEVELS },
+  { name: 'Multiplayer missions', files: [...SMALL_NET_LEVELS, ...NET_LEVELS] },
+  { name: 'Movies', files: [...new Set([...MAIN_MOVIES, ...MERC_MOVIES])] },
+];
+const found = new Map(), made = new Map(), problems = new Map(), chosen = { gdi: new Set(['gdi', 'gdiDemo']), cdi: new Set(['cdiMain', 'cdiMerc', 'cdiDemo']) };
+// The demo has files of the same names
+const demo = { found: new Map(), made: new Map() }, retail = { found, made };
+const storeOf = (id) => IMAGES[id].demo ? demo : retail;
+let program = null, kind = 'gdi', shown = 'gdi', plan = null, running = null, swept = 0, folder = null;
+const canPick = typeof showDirectoryPicker === 'function' && self === top;
+
+// ---- The game's files
+
+const BY_NAME = new Map(ALL_FILES.map((p) => [p.split('/').at(-1), p]));
+BY_NAME.set('merc.hog', 'extra.hog'); // the names on the original CDs
+async function addFiles(files) {
+  await ready;
+  let any = false;
+  for (const f of files) {
+    const name = f.name.toLowerCase();
+    let path = BY_NAME.get(name);
+    if (!path) {
+      if (await addDemo(f, name)) any = true;
+      continue;
+    }
+    if (name === 'extra.hog' && f.size < 1e8) path = 'extra1.hog'; // Steam's names for the update and for Mercenary
+    any = true;
+    if (found.has(path) && found.get(path).size >= f.size) continue;
+    try {
+      if (path.startsWith('movies/')) {
+        if (latin1.decode(await readBytes(f, 0, Math.min(18, f.size))) !== 'Interplay MVE File') throw new Error('is not a movie of the game');
+      } else {
+        await readHog(f);
+      }
+      found.set(path, f);
+      made.delete(path + '.idx');
+      made.delete(path + '.vq');
+      for (const p of [...made.keys()]) if (p.startsWith('small ')) made.delete(p); // the room for them is different now
+      problems.delete(name);
+    } catch (e) {
+      problems.set(name, e.name === 'Error' ? e.message : 'can’t be read');
+    }
+  }
+  if (any) problems.delete('');
+  else problems.set('', 'None of the game’s files are in there. Look for the folder that has d3.hog in it.');
+  update();
+}
+async function addDemo(f, name) {
+  const installer = /\.(exe|run)$/.test(name) && f.size > 2e7 && f.size < 2e8;
+  if (demo.found.size || !installer && name !== 'd3demo.hog') return demo.found.size && installer;
+  const say = (part) => { $('problems').textContent = `Unpacking the demo: ${Math.round(part * 100)}%`; };
+  try {
+    say(0);
+    const files = installer ? await unpackDemo(f, say) : await isDemo(f) ? new Map([['d3demo.hog', f]]) : null;
+    if (!files) {
+      if (!installer) throw new Error('is from another version of the demo. This needs Demo 2');
+      return false;
+    }
+    const changes = Object.entries(program).filter(([path]) => path.startsWith('demo/')).map(([path, blob]) => [path.slice(5), blob]);
+    for (const [path, blob] of await arrangeDemo(files, changes)) demo.found.set(path, blob);
+    problems.delete(name);
+  } catch (e) {
+    problems.set(name, e.name === 'Error' ? e.message : 'can’t be unpacked');
+  }
+  return true;
+}
+async function fromDrop(items) {
+  const out = [], read = async (entry) => {
+    if (entry.isFile) return void out.push(await new Promise((ok, no) => entry.file(ok, no)));
+    const reader = entry.createReader();
+    for (let some; (some = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) for (const e of some) await read(e);
+  };
+  for (const e of [...items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean)) await read(e);
+  return out;
+}
+for (const id of ['folder', 'files']) $(id).addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addFiles(f); });
+$('add').onclick = () => $('files').click();
+addEventListener('dragover', (e) => { e.preventDefault(); $('drop').classList.toggle('over', !running); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').classList.remove('over'); });
+addEventListener('drop', async (e) => {
+  e.preventDefault();
+  $('drop').classList.remove('over');
+  if (!running) addFiles(await fromDrop(e.dataTransfer.items));
+});
+
+// ---- What the page shows
+
+// Before the textures are compressed, about how large they get
+function expected(id) {
+  const all = new Map(storeOf(id).made);
+  for (const [path, f] of storeOf(id).found) {
+    if (hasTextures(path) && !all.has(path + '.vq')) all.set(path + '.vq', new Blob([new Uint8Array(path === 'd3.hog' ? f.size * .062 : hasIndex(path) ? f.size * .013 : 64)]));
+    if (hasIndex(path) && !all.has(path + '.idx')) all.set(path + '.idx', new Blob([new Uint8Array(f.size * .004)]));
+  }
+  return all;
+}
+const missing = (id) => IMAGES[id].needs.filter((p) => !storeOf(id).found.has(p));
+function planOf(id, files) {
+  const plan = (made) => planImage(IMAGES[id], storeOf(id).found, made, program);
+  if (files) return plan(files);
+  const all = expected(id), p = plan(all);
+  if (!p.small || all.has('small ' + [...p.small.movies.keys()][0])) return p;
+  // Before the movies are compressed, they get what room there is
+  const { room, movies } = p.small, bytes = [...movies.values()].reduce((n, b) => n + b.size, 0);
+  for (const [path, blob] of movies) all.set('small ' + path, { size: Math.floor(blob.size * room / bytes) - SECTOR });
+  return plan(all);
+}
+const fileSize = (id, p) => IMAGES[id].format === 'gdi' ? p.sectors * 2048 : p.sectors * 2336 + 1416e3;
+
+function update() {
+  $('found').replaceChildren(...(found.size ? GROUPS : []).map((g) => {
+    const have = g.files.filter((p) => found.has(p)), lost = g.files.filter((p) => !found.has(p)).map((p) => p.split('/').at(-1));
+    return el('li', { className: lost.length ? '' : 'yes' }, el('span', {}, el('b', { textContent: g.name }),
+      lost.length ? have.length || g.required ? `: missing ${list(lost)}` : ': not found' : ''));
+  }), ...(demo.found.size ? [el('li', { className: 'yes' }, el('b', { textContent: 'Demo' }))] : []));
+  $('problems').textContent = [...problems].map(([name, text]) => name ? `${name} ${text}, so it is left out.` : text).join(' ');
+  const plans = {};
+  if (program) for (const id in IMAGES) if (IMAGES[id].format === kind && !missing(id).length) plans[id] = planOf(id);
+  const ids = Object.keys(IMAGES).filter((id) => IMAGES[id].format === kind);
+  if (!ids.includes(shown) || !plans[shown]) shown = ids.find((id) => plans[id]) ?? ids[0];
+  $('pick').replaceChildren(...ids.map((id) => {
+    const lost = missing(id), p = plans[id], ok = p && !p.tooLarge;
+    const box = el('input', { type: 'checkbox', id: 'image-' + id, disabled: !!running || !ok, checked: ok && chosen[kind].has(id) });
+    box.onchange = () => { chosen[kind][box.checked ? 'add' : 'delete'](id); shown = id; update(); $('image-' + id).focus(); };
+    const what = IMAGES[id].demo && lost.length ? 'Add the demo’s installer.' : !found.size && !IMAGES[id].demo ? 'Add the game’s files first.' : lost.length ? `Needs ${list(lost.map((f) => f.split('/').at(-1)))}.`
+      : p.tooLarge ? `${size(p.tooLarge * 2048)} too large.`
+      : (p.left.length ? `Without ${list(p.left.map(movieName))}, as there is no room. ` : p.small ? 'The movies are compressed further so that all of them fit. That can take 10 minutes or more. ' : 'Everything fits. ') +
+        (id === 'gdi' && p.sectors > GDROM_SECTORS ? 'Larger than a real disc: a GDEMU needs image_tests = 0 in GDEMU.INI on its SD card. Other drive replacements may not accept it.' : '');
+    const row = el('label', {}, box, el('b', { textContent: NAMES[id][0] }), el('span', { className: 'num', textContent: p ? 'about ' + size(fileSize(id, p)) : '' }), el('small', { textContent: what }));
+    row.onmouseenter = () => { if (!running && shown !== id) { shown = id; draw(plans[id]); } };
+    return row;
+  }));
+  $('advice').textContent = kind === 'gdi' ? 'For a GDEMU and similar devices, and for emulators.'
+    : 'Each image goes on a CD-R of 80 minutes and is complete, so you never change discs while playing. Consoles made after about November 2000 don’t start CD-Rs.';
+  $('where').textContent = canPick ? 'You choose a folder to save them in. Files of an earlier run in it are replaced.'
+    : 'When they are ready, you get links to save them.' + (kind === 'cdi' ? ' This browser needs space for a second copy until then.' : '');
+  const some = ids.filter((id) => chosen[kind].has(id) && plans[id] && !plans[id].tooLarge);
+  $('go').disabled = !!running || !some.length;
+  $('go').textContent = some.length > 1 ? `Make ${some.length} images` : 'Make image';
+  $('stop').hidden = !running;
+  for (const id of ['folder', 'files', 'add', 'kind-gdi', 'kind-cdi']) $(id).disabled = !!running;
+  if (!running) draw(plans[shown]);
+  return some;
+}
+for (const id of ['kind-gdi', 'kind-cdi']) $(id).onchange = (e) => { kind = e.target.value; update(); };
+
+const PARTS = [['The program', '#fff0df'], ['Tables and compressed textures', '#ffd447'], ['Levels, models and sounds', '#b3261a'], ['Movies', '#5a1020']];
+const partOf = (path) => /\.(idx|vq)$/.test(path) && !path.startsWith('d3-') ? 1 : path.startsWith('movies/') ? 3 : /^(1ST|CREDITS|data\/|netgames\/|online\/|d3-)/.test(path) ? 0 : 2;
+function draw(p) {
+  plan = p;
+  const svg = $('disc'), IN = 105, OUT = 286;
+  const total = p ? Math.max(p.sectors, shown.startsWith('gdi') ? GDROM_SECTORS : CDR.SECTORS - CDR.START) : 1;
+  const radius = (s) => Math.sqrt(IN * IN + (OUT * OUT - IN * IN) * s / total); // the same length of track everywhere
+  const ring = (a, b, color, more = '') => `<circle cx="300" cy="300" r="${(a + b) / 2}" fill="none" stroke="${color}" stroke-width="${Math.max(b - a, .8)}" ${more}/>`;
+  let out = `<circle cx="308" cy="312" r="295" fill="#2a070c" opacity=".28"/><circle cx="300" cy="300" r="295" fill="#d9c8bd"/>` + ring(IN, OUT, p ? '#c9b2a5' : '#e0703a');
+  const bytes = [0, 0, 0, 0];
+  if (p) {
+    const runs = [];
+    for (const f of p.places) {
+      const part = partOf(f.path), end = f.at + Math.ceil(f.size / 2048);
+      bytes[part] += f.size;
+      if (runs.at(-1)?.part === part) runs.at(-1).end = end;
+      else runs.push({ part, at: f.at, end });
+    }
+    for (const r of runs) out += ring(radius(r.at), radius(r.end), PARTS[r.part][1]);
+    for (const f of p.places) if (f.size > 2e7) out += ring(radius(f.at) - .5, radius(f.at) + .5, '#2a070c', 'opacity=".5"');
+  }
+  out += `<path d="M300 300L453 48A295 295 0 0 1 526 111Z" fill="#fff" opacity=".2"/><path d="M300 300L147 552A295 295 0 0 1 74 489Z" fill="#fff" opacity=".13"/>`;
+  out += `<circle cx="300" cy="300" r="${IN - 3}" fill="#eaded5"/><circle cx="300" cy="300" r="78" fill="none" stroke="#b79f92" stroke-width="3"/><circle cx="300" cy="300" r="38" fill="#ff7a1c" stroke="#b79f92" stroke-width="3"/>`;
+  out += `<circle id="sweep" cx="300" cy="300" r="0" fill="none" stroke="#fff" stroke-width="5"/>`;
+  svg.innerHTML = out; // numbers and fixed text only
+  svg.radius = radius;
+  $('disc-name').textContent = NAMES[shown][0] + (shown.startsWith('gdi') ? ', GDI' : ', CD-R');
+  $('disc-size').textContent = !p ? 'Add the game’s files to see what goes where.'
+    : `${size(bytes.reduce((a, b) => a + b))} from the inside to the outside, where a disc is read fastest.`;
+  $('parts').replaceChildren(...(p ? PARTS : []).map(([name, color], i) => {
+    const li = el('li', { hidden: !bytes[i] }, name, el('span', { textContent: size(bytes[i]) }));
+    li.style.setProperty('--c', color);
+    return li;
+  }));
+}
+function sweep(sector) { $('sweep')?.setAttribute('r', $('disc').radius(sector)); }
+
+// ---- Workers
+
+class Pool {
+  constructor() {
+    const code = $('core').textContent + `
+onmessage = async ({ data: { id, op, arg } }) => {
+  try {
+    let result, move = [];
+    if (op === 'index') result = await makeIndex(arg);
+    else if (op === 'textures') move = (result = await vqRun(arg)).filter((r) => r.data).map((r) => r.data.buffer);
+    else if (op === 'scan') move = (result = await mveScan(arg))?.segments.flatMap((s) => s.buffers.map((b) => b.buffer)) ?? [];
+    else if (op === 'movie') result = await mveCompress(arg);
+    else if (op === 'sectors') move = [(result = encodeSectors(await readBytes(arg))).buffer];
+    postMessage({ id, result }, move);
+  } catch (e) { postMessage({ id, error: e.message }); }
+};`;
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const count = Math.max(1, Math.min(navigator.hardwareConcurrency || 4, 12) - 1);
+    this.size = count;
+    this.idle = [];
+    this.queue = [];
+    this.waiting = new Map();
+    this.next = 0;
+    this.all = Array.from({ length: count }, () => {
+      const w = new Worker(url);
+      w.onmessage = ({ data }) => {
+        const { ok, no } = this.waiting.get(data.id);
+        this.waiting.delete(data.id);
+        this.idle.push(w);
+        this.pump();
+        if (data.error) no(new Error(data.error)); else ok(data.result);
+      };
+      w.onerror = (e) => { for (const { no } of this.waiting.values()) no(new Error(e.message || 'A worker stopped.')); };
+      this.idle.push(w);
+      return w;
+    });
+    URL.revokeObjectURL(url);
+  }
+  pump() { while (this.idle.length && this.queue.length) this.idle.pop().postMessage(this.queue.shift()); }
+  run(op, arg) {
+    return new Promise((ok, no) => {
+      const id = this.next++;
+      this.waiting.set(id, { ok, no });
+      this.queue.push({ id, op, arg });
+      this.pump();
+    });
+  }
+  close() {
+    for (const w of this.all) w.terminate();
+    for (const { no } of this.waiting.values()) no(new Error('stopped'));
+    this.waiting.clear();
+  }
+}
+
+// ---- Making the images
+
+const check = () => { if (running.stopped) throw new Error('stopped'); };
+function progress(part, text) {
+  $('bar').firstElementChild.style.width = part * 100 + '%';
+  $('bar').setAttribute('aria-valuenow', Math.round(part * 100));
+  $('status').textContent = text;
+}
+
+async function prepare(ids, step) {
+  const jobs = [], paths = new Map();
+  let bytes = 0, done = 0;
+  for (const id of ids) for (const path of IMAGES[id].files) if (storeOf(id).found.has(path)) paths.set((IMAGES[id].demo ? 'demo ' : '') + path, [storeOf(id), path]);
+  for (const [{ found, made }, path] of paths.values()) {
+    const blob = found.get(path);
+    if (hasIndex(path) && !made.has(path + '.idx')) jobs.push({ op: 'index', arg: blob, bytes: 1e6, end: (r) => made.set(path + '.idx', r) });
+    if (!hasTextures(path) || made.has(path + '.vq')) continue;
+    const parts = await vqJobs(blob), results = [];
+    let left = parts.length;
+    if (!left) made.set(path + '.vq', vqJoin([]));
+    parts.forEach((arg, i) => jobs.push({ op: 'textures', arg, bytes: arg.bytes, end: (r) => {
+      results[i] = r;
+      if (!--left) made.set(path + '.vq', vqJoin(results.flat()));
+    } }));
+  }
+  for (const j of jobs) bytes += j.bytes;
+  await Promise.all(jobs.map(async (j) => {
+    j.end(await running.pool.run(j.op, j.arg));
+    done += j.bytes;
+    step(done / bytes);
+  }));
+  check();
+}
+
+async function prepareMovies(id, step) {
+  const { made } = storeOf(id), { small } = planOf(id, made);
+  if (!small || made.has('small ' + [...small.movies.keys()][0])) return;
+  const result = await shrinkMovies(small.movies, small.room, (op, arg) => running.pool.run(op, arg), step);
+  check();
+  if (result) for (const [path, blob] of result) made.set('small ' + path, blob);
+}
+
+// A place for one file: in the folder that was chosen, or in the browser's own storage, or in memory
+async function openOutput(dir, name) {
+  if (!dir) {
+    try {
+      dir = await navigator.storage.getDirectory();
+      const file = await dir.getFileHandle(name, { create: true }), out = await file.createWritable();
+      running.out = out;
+      return { write: (a) => out.write(a), close: async () => { await out.close(); return file.getFile(); } };
+    } catch {
+      const parts = [];
+      return { write: (a) => parts.push(new Blob([a])), close: () => new Blob(parts) };
+    }
+  }
+  const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  running.out = out;
+  return { write: (a) => out.write(a), close: () => out.close() };
+}
+
+async function makeGdi(id, p, dir, step) {
+  const iso = isoBlob(p);
+  const files = { 'disc.gdi': new Blob([GDI_TEXT]), 'track01.iso': new Blob([new Uint8Array(600 * 2048)]), 'track02.raw': new Blob([new Uint8Array(600 * 2352)]), 'track03.iso': iso };
+  if (!dir) return Object.entries(files).map(([name, blob]) => ({ name, blob, folder: NAMES[id][1] }));
+  const to = await dir.getDirectoryHandle(NAMES[id][1], { create: true });
+  for (const [name, blob] of Object.entries(files)) {
+    const out = await openOutput(to, name), CHUNK = 8 << 20;
+    for (let at = 0; at < blob.size; at += CHUNK) {
+      check();
+      await out.write(await readBytes(blob, at, Math.min(at + CHUNK, blob.size)));
+      if (blob === iso) step(at / iso.size, at / 2048);
+    }
+    await out.close();
+  }
+  return [{ name: NAMES[id][1] }];
+}
+
+async function makeCdi(id, p, dir, step) {
+  const iso = isoBlob(p), out = await openOutput(dir, NAMES[id][1]), CHUNK = 1024 * 2048, waiting = [];
+  for (const a of cdiStart()) await out.write(a);
+  let next = 0, written = 0;
+  while (written < iso.size) {
+    for (; next < iso.size && waiting.length < running.pool.size * 2; next += CHUNK) {
+      const job = running.pool.run('sectors', iso.slice(next, next + CHUNK));
+      job.catch(() => {}); // whoever waits for it below gets the error
+      waiting.push(job);
+    }
+    await out.write(await waiting.shift());
+    check();
+    written += CHUNK;
+    step(Math.min(1, written / iso.size), Math.min(written, iso.size) / 2048);
+  }
+  for (const a of cdiEnd(p.sectors)) await out.write(a);
+  const blob = await out.close();
+  return [{ name: NAMES[id][1], blob: dir ? null : blob }];
+}
+
+let urls = [];
+$('go').onclick = async () => {
+  const ids = update();
+  let dir = null;
+  if (canPick) {
+    try {
+      dir = await showDirectoryPicker({ id: 'descent3', mode: 'readwrite' });
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      $('status').textContent = 'The browser doesn’t allow saving there: ' + e.message;
+      return;
+    }
+  }
+  urls.forEach((u) => URL.revokeObjectURL(u));
+  urls = [];
+  $('done').hidden = true;
+  $('progress').hidden = false;
+  running = { pool: new Pool() };
+  update();
+  const results = [], left = new Set(), format = kind;
+  try {
+    if (!dir) await clearStorage();
+    // Compressing textures takes about as long as writing two images
+    const slow = ids.filter((id) => planOf(id).small).length * 6; // and movies about six times that of an image
+    const steps = 2 + slow + ids.length, first = 'Compressing textures';
+    progress(0, first);
+    await prepare(ids, (part) => progress(part * 2 / steps, `${first}: ${Math.round(part * 100)}%`));
+    for (const id of ids) await prepareMovies(id, (part) => progress((2 + part * slow) / steps, `Compressing movies: ${Math.round(part * 100)}%`));
+    for (const [i, id] of ids.entries()) {
+      const p = planOf(id, storeOf(id).made);
+      if (p.tooLarge) throw new Error(`${NAMES[id][0]} is ${size(p.tooLarge * 2048)} too large.`);
+      p.left.forEach((f) => left.add(movieName(f)));
+      shown = id;
+      draw(p);
+      const step = (part, sector) => { progress((2 + slow + i + part) / steps, `${NAMES[id][0]}: writing, ${Math.round(part * 100)}%`); sweep(sector); };
+      results.push(...await (IMAGES[id].format === 'gdi' ? makeGdi : makeCdi)(id, p, dir, step));
+    }
+    progress(1, 'Finished.');
+    finish(results, dir, format, left);
+  } catch (e) {
+    try { await running.out?.abort(); } catch {}
+    $('progress').hidden = true;
+    $('status').textContent = running.stopped ? 'Cancelled.'
+      : e.name === 'QuotaExceededError' ? 'There isn’t enough free space to save the image.'
+      : e.name === 'NotReadableError' || e.name === 'NotFoundError' ? 'A file of the game can’t be read anymore. Add the folder again.'
+      : 'That didn’t work: ' + e.message;
+  }
+  running.pool.close();
+  running = null;
+  update();
+};
+$('stop').onclick = () => { running.stopped = true; running.pool.close(); };
+addEventListener('beforeunload', (e) => { if (running) e.preventDefault(); });
+
+function finish(results, dir, format, left) {
+  $('links').replaceChildren(...results.map(({ name, blob }) => {
+    if (!blob) return el('li', {}, el('b', { textContent: name }), ` in the folder “${dir.name}”`);
+    const href = URL.createObjectURL(blob);
+    urls.push(href);
+    return el('li', {}, el('a', { className: 'button', href, download: name, textContent: 'Save ' + name }), el('span', { className: 'num soft', textContent: size(blob.size) }));
+  }));
+  $('next').textContent = (format === 'gdi'
+    ? (dir ? 'Copy the files in that folder' : 'Save all of these in one folder without renaming them. Copy them') + ' to a numbered folder on the SD card of your drive replacement, or open disc.gdi in an emulator.'
+    : 'Write it to a CD-R of 80 minutes at a low speed, with a program that knows CDI files, such as DiscJuggler, or ImgBurn with the pfcToc plug-in. Copying the file onto a disc doesn’t work.')
+    + (left.size ? ` There was no room for ${list([...left])}. The game goes on without ${left.size > 1 ? 'them' : 'it'}.` : '');
+  $('done').hidden = false;
+}
+
+// Removes what an earlier visit left in the browser's own storage
+async function clearStorage() {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    for (const id in NAMES) await dir.removeEntry(NAMES[id][1]).catch(() => {});
+  } catch {}
+}
+
+async function unpackProgram() {
+  const packed = Uint8Array.from(atob($('program').textContent.trim()), (c) => c.charCodeAt(0));
+  const data = new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const line = data.indexOf(10), files = {};
+  let at = line + 1;
+  for (const [path, length] of JSON.parse(new TextDecoder().decode(data.subarray(0, line)))) {
+    const part = data.subarray(at, at += length);
+    files[path] = new Blob([part]);
+    if (path === '1ST_READ.BIN') files.scrambled = new Blob([scramble(part)]);
+  }
+  program = files;
+  $('credits-text').textContent = await files['CREDITS.TXT'].text();
+}
+
+update();
+clearStorage();
+const ready = unpackProgram();
+ready.then(update, () => { $('status').textContent = 'This browser is too old for this page. Use a current version of Chrome, Edge, Firefox or Safari.'; });
+}
+</script>
+</body>
+</html>

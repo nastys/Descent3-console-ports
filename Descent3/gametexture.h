@@ -197,6 +197,7 @@
 #else
 
 #include "manage.h"
+#include "paged_array.h"
 
 #define TF_VOLATILE 1
 #define TF_WATER (1 << 1)
@@ -308,7 +309,11 @@ struct texture {
 
 };
 
+#ifdef __DREAMCAST__
+extern paged_array<texture, MAX_TEXTURES> GameTextures;
+#else
 extern texture GameTextures[MAX_TEXTURES];
+#endif
 extern int Num_textures;
 
 // Inits the texture system, returning 1 if successful

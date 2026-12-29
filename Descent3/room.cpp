@@ -425,7 +425,7 @@
 #endif
 
 // Global array of rooms
-room Rooms[MAX_ROOMS + MAX_PALETTE_ROOMS];
+room Rooms[MAX_ROOMS + MAX_PALETTE_ROOMS] VM_BSS;
 room_changes Room_changes[MAX_ROOM_CHANGES];
 
 extern int Cur_selected_room, Cur_selected_face;
@@ -469,6 +469,19 @@ uint8_t *Room_mem_buf = nullptr; // pointer to the rooms block of memory
 uint8_t *Room_mem_ptr = nullptr; // pointer to free memory in the rooms block
 int Room_mem_size;          // How big our chunk is
 
+#ifdef __DREAMCAST__
+face_extent_range Face_extent_range;
+
+void face_extent_range::Set(const vector &min, const vector &max) {
+  const float low[3] = {min.x(), min.y(), min.z()}, high[3] = {max.x(), max.y(), max.z()};
+  for (int i = 0; i < 3; i++) {
+    lowest[i] = low[i];
+    step[i] = std::max((high[i] - low[i]) / 65000.0f, 1.0f / 16);
+    steps_per_unit[i] = 1.0f / step[i];
+  }
+}
+#endif
+
 // Closes down the room memory system.
 void RoomMemClose() {
   if (Room_mem_buf)
@@ -479,20 +492,32 @@ void RoomMemClose() {
 
 // Initialized the memory buffer for a room
 // Parameters:	size - the total amount of memory needed for the room
-void RoomMemInit(int nverts, int nfaces, int nfaceverts, int nportals) {
+// Returns false if there isn't enough
+bool RoomMemInit(int nverts, int nfaces, int nfaceverts, int nportals) {
 #if (defined(EDITOR) || defined(NEWEDITOR))
-  return; // This system is disabled in the editor
+  return true; // This system is disabled in the editor
 #endif
 
   if (nverts == 0) // We don't know how much mem the room will use, so do the old way
-    return;
+    return true;
 
   size_t size = 0;
+#ifdef __DREAMCAST__
+  // RoomMemAlloc() aligns each array, not each element. A face has one, see FaceWords(), and a room has three more.
+  size += nfaces * (sizeof(face) + alignof(uint32_t) - alignof(int16_t));
+  size += nverts * sizeof(vector);
+  size += nportals * sizeof(portal);
+  size += nfaceverts * (sizeof(*Rooms[0].faces[0].face_verts) + sizeof(roomUVL));
+  size += MAX_ROOMS * 3 * sizeof(std::max_align_t);
+  LOG_INFO.printf("Rooms: %d vertices, %d faces with %d vertices, %d portals: %u bytes", nverts, nfaces, nfaceverts,
+                  nportals, static_cast<unsigned>(size));
+#else
   size += nfaces * (sizeof(*Rooms[0].faces) + sizeof(std::max_align_t));
   size += nverts * (sizeof(*Rooms[0].verts) + sizeof(std::max_align_t));
   size += nportals * (sizeof(*Rooms[0].portals) + sizeof(std::max_align_t));
   size += nfaceverts * (sizeof(*Rooms[0].faces[0].face_verts) + sizeof(std::max_align_t) +
           sizeof(*Rooms[0].faces[0].face_uvls) + sizeof(std::max_align_t));
+#endif
 
   if (Room_mem_buf)
     mem_free(Room_mem_buf);
@@ -501,6 +526,7 @@ void RoomMemInit(int nverts, int nfaces, int nfaceverts, int nportals) {
   Room_mem_size = size;
 
   Room_mem_ptr = Room_mem_buf;
+  return Room_mem_buf != nullptr;
 }
 
 // Allocates memory for a room or face
@@ -538,6 +564,9 @@ void InitRoom(room *rp, int nverts, int nfaces, int nportals) {
   rp->objects = -1;
   rp->vis_effects = -1;
   rp->volume_lights = nullptr;
+#ifdef __DREAMCAST__
+  rp->volume_source = 0;
+#endif
   rp->mirror_face = -1;
   rp->num_mirror_faces = 0;
   rp->mirror_faces_list = nullptr;
@@ -601,6 +630,11 @@ void InitRoom(room *rp, int nverts, int nfaces, int nportals) {
   rp->used = 1; // flag this room as used
 }
 
+#ifdef __DREAMCAST__
+// The size of a face's list of vertices and texture coordinates, in units of 4 bytes
+static size_t FaceWords(int nverts) { return (nverts * (sizeof(int16_t) + sizeof(roomUVL)) + 3) / 4; }
+#endif
+
 // Initialize a room face structure.
 void InitRoomFace(face *fp, int nverts) {
   fp->flags = 0;
@@ -616,6 +650,10 @@ void InitRoomFace(face *fp, int nverts) {
   fp->special_handle = BAD_SPECIAL_FACE_INDEX;
   fp->light_multiple = 4;
 
+#ifdef __DREAMCAST__
+  // One block for both, see face_uvl_list
+  fp->face_verts = reinterpret_cast<int16_t *>(RoomMemAlloc<uint32_t>(FaceWords(nverts))) + nverts * (sizeof(roomUVL) / 2);
+#else
   fp->face_verts = RoomMemAlloc<short>(nverts);
   ASSERT(fp->face_verts != nullptr);
   fp->face_uvls = RoomMemAlloc<roomUVL>(nverts);
@@ -623,6 +661,7 @@ void InitRoomFace(face *fp, int nverts) {
 
   ASSERT(fp->face_verts);
   ASSERT(fp->face_uvls);
+#endif
   for (int i = 0; i < nverts; i++)
     fp->face_uvls[i].alpha = 255;
 }
@@ -702,6 +741,9 @@ void FreeRoom(room *rp) {
 
 // Frees all the rooms currently in use, deallocating their memory and marking them as unused
 void FreeAllRooms() {
+#ifdef __DREAMCAST__
+  DC_FreeHighlights();
+#endif
   int rn;
   room *rp;
   LOG_DEBUG.printf("Freeing rooms... Higest_room_index %d", Highest_room_index);
@@ -740,12 +782,18 @@ void FreeRoomFace(face *fp) {
   }
 
   if (fp->special_handle != BAD_SPECIAL_FACE_INDEX) {
+#ifndef __DREAMCAST__ // freed all at once
     FreeSpecialFace(fp->special_handle);
+#endif
     fp->special_handle = BAD_SPECIAL_FACE_INDEX;
   }
 
+#ifdef __DREAMCAST__
+  RoomMemFree(fp->face_verts - fp->num_verts * (sizeof(roomUVL) / 2));
+#else
   RoomMemFree(fp->face_verts);
   RoomMemFree(fp->face_uvls);
+#endif
 }
 
 // Finds the center point of a room
@@ -791,7 +839,9 @@ bool ComputeFaceNormal(room *rp, int facenum) {
   face *fp = &rp->faces[facenum];
   bool ok;
 
-  ok = ComputeNormal(&fp->normal, fp->num_verts, fp->face_verts, rp->verts);
+  vector normal;
+  ok = ComputeNormal(&normal, fp->num_verts, fp->face_verts, rp->verts);
+  fp->normal = normal;
 
   if (!ok) {
     LOG_WARNING.printf("Warning: Low precision normal for room:face = %d:%d", ROOMNUM(rp), facenum);
@@ -893,7 +943,11 @@ void ClearRoomSpecmaps(int roomnum) {
   ASSERT(Rooms[roomnum].used);
 
   for (t = 0; t < Rooms[roomnum].num_faces; t++) {
+#ifdef __DREAMCAST__
+    if (false) {
+#else
     if (Rooms[roomnum].faces[t].special_handle != BAD_SPECIAL_FACE_INDEX) {
+#endif
       if (SpecialFaces[Rooms[roomnum].faces[t].special_handle].type == SFT_SPECULAR) {
         FreeSpecialFace(Rooms[roomnum].faces[t].special_handle);
         Rooms[roomnum].faces[t].special_handle = BAD_SPECIAL_FACE_INDEX;
@@ -928,6 +982,9 @@ void ClearVolumeLights(int roomnum) {
   if (Rooms[roomnum].volume_lights) {
     mem_free(Rooms[roomnum].volume_lights);
     Rooms[roomnum].volume_lights = nullptr;
+#ifdef __DREAMCAST__
+    Rooms[roomnum].volume_source = 0;
+#endif
   }
 }
 

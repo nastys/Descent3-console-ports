@@ -151,6 +151,7 @@
 #include "player.h"
 #include "ship.h"
 #include "vclip.h"
+#include "module_tables.h"
 
 #ifdef __cplusplus
 // C++ compiler, should we use classes?
@@ -1602,7 +1603,7 @@ public:
   // room *Rooms;					//rooms array
   virtual room *GetRooms(void) = 0;
   // object *Objects;				//objects array
-  virtual object *GetObjects(void) = 0;
+  virtual object_table GetObjects(void) = 0;
   // terrain_segment *Terrain_seg;	//Terrain segment array
   virtual terrain_segment *GetTerrainSegs(void) = 0;
   // netgame_info *Netgame;			//Netgame info
@@ -1616,9 +1617,9 @@ public:
   // weapon *Weapons;					//Weapon's array
   virtual weapon *GetWeapons(void) = 0;
   // texture *GameTextures;			//Texture's array
-  virtual texture *GetGameTextures(void) = 0;
+  virtual texture_table GetGameTextures(void) = 0;
   // poly_model *Poly_models
-  virtual poly_model *GetGamePolyModels(void) = 0;
+  virtual poly_model_table GetGamePolyModels(void) = 0;
   // vclip *GameVClips;				//VClip array
   virtual vclip *GetGameVClips(void) = 0;
   // ddgr_color *Player_colors;
@@ -2154,15 +2155,15 @@ DLLEXPORT float DLLFUNCCALL IDMFC_GetHudAspectY(IDMFC *instance);
 DLLEXPORT char DLLFUNCCALLPTR IDMFC_GetLocalD3Dir(IDMFC *instance);
 DLLEXPORT tMission DLLFUNCCALLPTR IDMFC_GetCurrentMission(IDMFC *instance);
 DLLEXPORT room DLLFUNCCALLPTR IDMFC_GetRooms(IDMFC *instance);
-DLLEXPORT object DLLFUNCCALLPTR IDMFC_GetObjects(IDMFC *instance);
+DLLEXPORT object_table DLLFUNCCALL IDMFC_GetObjects(IDMFC *instance);
 DLLEXPORT terrain_segment DLLFUNCCALLPTR IDMFC_GetTerrainSegs(IDMFC *instance);
 DLLEXPORT netgame_info DLLFUNCCALLPTR IDMFC_GetNetgameInfo(IDMFC *instance);
 DLLEXPORT player DLLFUNCCALLPTR IDMFC_GetPlayers(IDMFC *instance);
 DLLEXPORT netplayer DLLFUNCCALLPTR IDMFC_GetNetPlayers(IDMFC *instance);
 DLLEXPORT ship DLLFUNCCALLPTR IDMFC_GetShips(IDMFC *instance);
 DLLEXPORT weapon DLLFUNCCALLPTR IDMFC_GetWeapons(IDMFC *instance);
-DLLEXPORT texture DLLFUNCCALLPTR IDMFC_GetGameTextures(IDMFC *instance);
-DLLEXPORT poly_model DLLFUNCCALLPTR IDMFC_GetGamePolyModels(IDMFC *instance);
+DLLEXPORT texture_table DLLFUNCCALL IDMFC_GetGameTextures(IDMFC *instance);
+DLLEXPORT poly_model_table DLLFUNCCALL IDMFC_GetGamePolyModels(IDMFC *instance);
 DLLEXPORT vclip DLLFUNCCALLPTR IDMFC_GetGameVClips(IDMFC *instance);
 DLLEXPORT ddgr_color DLLFUNCCALLPTR IDMFC_GetPlayerColors(IDMFC *instance);
 DLLEXPORT game_controls DLLFUNCCALL IDMFC_GetLastGameControls(IDMFC *instance);

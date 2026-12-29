@@ -88,6 +88,7 @@
  * $NoKeywords: $
  */
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "forcefeedback.h"
@@ -463,6 +464,14 @@ void DoForceForWall(object *playerobj, float hitspeed, int hitseg, int hitwall, 
   if (scale > 1.0f)
     scale = 1.0f;
 
+#ifdef __DREAMCAST__
+  // Only a slight rumble while sliding along a wall, after the first hit
+  static float last_time = 0;
+  if (Gametime >= last_time && Gametime - last_time < 0.4f)
+    scale *= 0.3f;
+  last_time = Gametime;
+#endif
+
   vm_MatrixMulVector(&local_norm, wall_normal, &playerobj->orient);
   local_norm *= -1.0f;
 
@@ -506,6 +515,11 @@ void DoForceForShake(float magnitude) {
 
   vector local_norm;
 
+#ifdef __DREAMCAST__
+  // It goes up to 120, and all but the last moment of it used to have full strength
+  magnitude /= 40.0f;
+#endif
+
   if (magnitude < 0.0f)
     magnitude = 0.0f;
   if (magnitude > 1.0f)
@@ -518,6 +532,30 @@ void DoForceForShake(float magnitude) {
 
   ForceEffectsPlay(FORCE_SHIPSHAKE, &magnitude, &local_norm);
 }
+
+#ifdef __DREAMCAST__
+// These have no effect of their own in the original
+
+// damage: what was taken off the shields
+void DoForceForDamage(float damage) {
+  // An electrical weapon does a little of it in each frame
+  static float sum = 0, last_time = 0;
+  if (Gametime < last_time || Gametime - last_time > 0.25f)
+    sum = 0;
+  last_time = Gametime;
+  sum += damage;
+  if (sum < 1)
+    return;
+  float scale = std::clamp(0.3f + sum / 40, 0.0f, 1.0f);
+  sum = 0;
+  ForceEffectsPlay(FORCE_WEAPON_RECOIL, &scale, static_cast<int *>(nullptr));
+}
+
+void DoForceForDeath() {
+  float scale = 1;
+  ForceEffectsPlay(FORCE_AFTERBURNER, &scale, static_cast<int *>(nullptr));
+}
+#endif
 
 //************************************************************************
 
@@ -621,7 +659,11 @@ void FFECreate_ShipShake(tFFB_Effect *ef) {
   memset(ef, 0, sizeof(tFFB_Effect));
 
   ef->Type = kWave_Sine;
+#ifdef __DREAMCAST__
+  ef->TypeInfo.Wave.Mag = FF_NOMINALMAX; // see DoForceForShake()
+#else
   ef->TypeInfo.Wave.Mag = (FF_NOMINALMAX / 3);
+#endif
   ef->TypeInfo.Wave.Offset = 0;
   ef->TypeInfo.Wave.Phase = 0;
   ef->TypeInfo.Wave.Period = (SHAKE_TIME / 2) * FF_SECONDS;
@@ -695,6 +737,9 @@ void ForceEffectsInit(void) {
   lowid = ddio_CreateForceFromProject(prj, "Afterburner");
   if (lowid == -1) {
     FFECreate_Afterburner(&eff);
+#ifdef __DREAMCAST__
+    eff.Duration = 1.2 * FF_SECONDS; // it isn't used for the afterburner, but for the player's explosion
+#endif
     lowid = ddio_ffb_effectCreate(kJoy1, &eff);
   }
   Force_hi_to_low_map[FORCE_AFTERBURNER] = lowid;

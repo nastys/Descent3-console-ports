@@ -737,12 +737,19 @@ void InitMission() {
   Current_mission.game_state_flags = 0;
   Current_mission.mn3_handle = 0;
   //	create add on mission directory
+#ifdef __DREAMCAST__
+  // Missions come with the game data: nothing can be added while running
+  D3MissionsDir = cf_LocatePath("missions");
+  if (D3MissionsDir.empty())
+    D3MissionsDir = std::filesystem::path(LocalD3Dir) / "missions";
+#else
   D3MissionsDir = std::filesystem::path(LocalD3Dir) / "missions";
   std::error_code ec;
   std::filesystem::create_directories(D3MissionsDir, ec);
   if (ec) {
     Error(TXT_MSN_FAILEDCREATEDIR);
   }
+#endif
   atexit(ResetMission);
 }
 
@@ -1221,9 +1228,16 @@ void LoadLevelText(const std::filesystem::path &level_filename) {
 bool LoadMissionLevel(int level) {
   Hud_show_controls = false;
   LoadLevelProgress(LOAD_PROGRESS_START, 0);
+#ifdef __DREAMCAST__
+  Level_too_large = false;
+#endif
   if (!LoadLevel(Current_mission.levels[level - 1].filename, nullptr)) {
     char buf[128];
     snprintf(buf, sizeof(buf), TXT_MSNERROR, Current_mission.levels[level - 1].filename);
+#ifdef __DREAMCAST__
+    if (Level_too_large)
+      snprintf(buf, sizeof(buf), "Level %d is too large for the console's memory.", level);
+#endif
     SetUICallback(DEFAULT_UICALLBACK);
     DoMessageBox(TXT_ERROR, buf, MSGBOX_OK);
     LoadLevelProgress(LOAD_PROGRESS_DONE, 0);
@@ -1783,7 +1797,7 @@ bool mn3_GetInfo(const std::filesystem::path &mn3file, tMissionInfo *msn) {
   pathname = std::filesystem::path(std::filesystem::path("missions")) / mn3file;
   handle = cf_OpenLibrary(pathname);
   if (handle == 0) {
-    LOG_ERROR << "MISSION: MN3 failed to open.";
+    LOG_ERROR << "MISSION: MN3 failed to open: " << pathname;
     return false;
   }
   filename = MN3_TO_MSN_NAME(mn3file);

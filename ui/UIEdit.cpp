@@ -136,6 +136,8 @@
 #include <cstring>
 #include <cstdlib>
 
+#include <string_view>
+
 #include "UIlib.h"
 #include "grtext.h"
 #include "log.h"
@@ -350,7 +352,43 @@ void UIEdit::DrawText() {
 }
 
 //	behavior when key is pressed.
+#ifdef __DREAMCAST__
+// Up and down go through the letters at the end of the text, right adds one and left erases one
+void UIEdit::PadKeyDown(int key) {
+  static constexpr char LETTERS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789.:-_,!?'abcdefghijklmnopqrstuvwxyz";
+  const bool numbers = CHECK_FLAG(m_Flags, UIED_NUMBERS);
+  const std::string_view letters = numbers ? std::string_view("0123456789") : std::string_view(LETTERS);
+  int len = strlen(m_TextBuf);
+  if (key == KEY_LEFT) {
+    if (len > 0)
+      m_TextBuf[--len] = 0;
+  } else if (key == KEY_RIGHT || len == 0) {
+    if (len < m_BufSize) {
+      // Numbers, such as an address, tend to go on
+      const bool number = len > 0 && strchr("0123456789.:", m_TextBuf[len - 1]);
+      m_TextBuf[len++] = number ? '0' : letters[0];
+      m_TextBuf[len] = 0;
+    }
+  } else {
+    const size_t at = letters.find(m_TextBuf[len - 1]);
+    const size_t count = letters.size();
+    m_TextBuf[len - 1] = letters[at == letters.npos ? 0 : (at + (key == KEY_UP ? 1 : count - 1)) % count];
+  }
+  m_CurPos = len;
+  m_StartPos = -1;
+  m_UpdateCount = false;
+}
+#endif
+
 void UIEdit::OnKeyDown(int key) {
+#ifdef __DREAMCAST__
+  if (key == KEY_ENTER && (m_Opened || !UI_input.key_first_press))
+    return;
+  if (m_Active && (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT)) {
+    PadKeyDown(key);
+    return;
+  }
+#endif
   int ascii = grfont_KeyToAscii(m_FontHandle, key);
   int len = strlen(m_TextBuf);
   int i;
@@ -421,7 +459,11 @@ void UIEdit::OnKeyDown(int key) {
 }
 
 // behavior when key is released.
+#ifdef __DREAMCAST__
+void UIEdit::OnKeyUp(int key) { m_Opened = false; }
+#else
 void UIEdit::OnKeyUp(int key) {}
+#endif
 
 // behavior when mouse button is pressed.
 void UIEdit::OnMouseBtnDown(int btn) {
@@ -439,6 +481,16 @@ void UIEdit::OnMouseBtnDown(int btn) {
 void UIEdit::OnMouseBtnUp(int btn) {}
 
 void UIEdit::OnSelect() {
+#ifdef __DREAMCAST__
+  // The first press starts changing the text, and the next one is what accepts it
+  if (UI_input.key == KEY_ENTER && !UI_input.key_first_press)
+    return;
+  if (UI_input.key == KEY_ENTER && !m_Active) {
+    UIEdit::Activate();
+    m_Opened = true;
+    return;
+  }
+#endif
   // except do this to release key focus on this edit box.
   UIEdit::Deactivate();
   UIGadget::OnSelect();

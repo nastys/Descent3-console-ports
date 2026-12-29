@@ -1088,7 +1088,10 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "split_screen.h"
 #include "pserror.h"
+#include "mem.h"
+#include "D3ForceFeedback.h"
 #include "player.h"
 #include "game.h"
 #include "hud.h"
@@ -1129,7 +1132,7 @@
 #include "gamesequence.h"
 #include "init.h"
 
-player Players[MAX_PLAYERS];
+player Players[MAX_PLAYERS] VM_BSS;
 int Player_num;
 
 int Num_teams = 0;
@@ -1341,7 +1344,7 @@ int PlayerGetRandomStartPosition(int slot) {
         objnum = Terrain_seg[CELLNUM(Players[num].start_roomnum)].objects;
       }
       int bad = 0;
-      for (; objnum != -1 && !bad; objnum = Objects[objnum].next) {
+      for (; objnum != -1 && !bad; objnum = ObjNext(objnum)) {
         if (Objects[objnum].type == OBJ_PLAYER)
           bad = 1;
       }
@@ -1396,6 +1399,7 @@ void InitPlayerNewGame(int slot) {
 
 // Called when a player is entering a new level
 void InitPlayerNewLevel(int slot) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
 
   if (Player_num == slot && (!(Game_mode & GM_MULTI))) {
@@ -1481,6 +1485,7 @@ void InitPlayerNewLevel(int slot) {
 // Resets all the properties a player ship to the default values
 // Pass into inven_reset what you want passed to Inventory.Reset()
 void InitPlayerNewShip(int slot, int inven_reset) {
+  AsPlayer as(slot);
   int i;
 
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
@@ -1576,6 +1581,7 @@ void PlayerGiveAfterburner(int slot) {
 
 //	makes the player invulnerable
 void MakePlayerInvulnerable(int slot, float time, bool play_sound_and_message) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
   Players[slot].flags |= PLAYER_FLAGS_INVULNERABLE;
   Players[slot].invulnerable_time = time;
@@ -1597,6 +1603,7 @@ void MakePlayerInvulnerable(int slot, float time, bool play_sound_and_message) {
 
 //	makes the player invulnerable
 void MakePlayerVulnerable(int slot) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
   //	Play sound maybe.
   Players[slot].flags &= ~PLAYER_FLAGS_INVULNERABLE;
@@ -1787,6 +1794,7 @@ void SetupPlayerCamera() {
 
 // Does actions for the given player slot
 void DoPlayerFrameForOne(int slot) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
   object *obj = &Objects[Players[slot].objnum];
   static int napalm_id = -1;
@@ -2109,6 +2117,7 @@ int PlayerChooseDeathFate(int slot, float damage, bool melee) {
 //	Starts player death sequence.
 
 void StartPlayerDeath(int slot, float damage, bool melee, int fate) {
+  AsPlayer as(slot);
   int objnum;
   object *playerobj = &Objects[Players[slot].objnum];
   int killer_num = Players[playerobj->id].killer_objnum;
@@ -2249,6 +2258,7 @@ void StartPlayerDeath(int slot, float damage, bool melee, int fate) {
 //	The Death sequencer.
 
 void DoNewPlayerDeathFrame(int slot) {
+  AsPlayer as(slot);
   object *playerobj;
 
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
@@ -2430,6 +2440,7 @@ void DoFOVEvent(int eventnum, void *data) {
 
 //	forces an end to the player death sequence
 void EndPlayerDeath(int slot) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
   object *playerobj = &Objects[Players[slot].objnum];
 
@@ -2461,7 +2472,10 @@ void EndPlayerDeath(int slot) {
   if (slot == Player_num) {
     float val = FOV_CHANGE_TIME;
     float *valp = &val;
-    DoFOVEvent(-1, (void *)valp);
+#ifdef __DREAMCAST__
+    if (!SplitActive()) // both views have the same zoom
+#endif
+      DoFOVEvent(-1, (void *)valp);
 
     if (!(Game_mode & GM_MULTI)) {
       MakePlayerInvulnerable(slot, 2.0);
@@ -2477,6 +2491,7 @@ void EndPlayerDeath(int slot) {
 void MovePlayerToWaypoint(object *objp);
 
 void ResetPlayerObject(int slot, bool f_reset_pos) {
+  AsPlayer as(slot);
   //	Init physics
   object *playobj = &Objects[Players[slot].objnum];
   ship *ship = &Ships[Players[slot].ship_index];
@@ -2569,6 +2584,7 @@ void ResetPlayerObject(int slot, bool f_reset_pos) {
 
 // Resets a player's control type back to its default setting
 void ResetPlayerControlType(int slot) {
+  AsPlayer as(slot);
   ASSERT(slot >= 0 && slot < MAX_PLAYERS);
 
   //	Init physics
@@ -2615,7 +2631,7 @@ void PlayerSetControlToAI(int slot, float velocity) {
   // Put the player in AI mode
   SetObjectControlType(pobj, CT_AI);
 
-  memset(pobj->ai_info, 0, sizeof(ai_frame));
+  AIClearFrame(pobj->ai_info);
 
   pobj->ai_info->ai_class = AIC_STATIC;
   pobj->ai_info->ai_type = AIT_AIS;
@@ -3079,9 +3095,15 @@ void PlayerSpewInventory(object *obj, bool spew_energy_and_shield, bool spew_non
 
 //	Blow up the entire ship (all remaining subobjects.
 void PlayerShipExplode(object *obj, float magnitude) {
+  AsPlayer as(obj);
   int visnum;
 
   ASSERT(obj != nullptr);
+
+#ifdef __DREAMCAST__
+  if (obj == Player_object)
+    DoForceForDeath();
+#endif
 
   DLLInfo.me_handle = obj->handle;
   DLLInfo.it_handle = obj->handle;
@@ -3432,6 +3454,7 @@ void ObjSetRenderPolyobj(object *objp, int model_num, int dying_model_num = -1);
 
 // Changes the ship a particular player is flying
 void PlayerChangeShip(int slot, int ship_index) {
+  AsPlayer as(slot);
   ship *ship;
 
   if (Players[slot].start_roomnum == -1)
@@ -3488,6 +3511,7 @@ void PlayerSetHUDNameFOV(int fov) {
 
 // Switches a player object to observer mode
 void PlayerSwitchToObserver(int slot, int observer_mode, int piggy_objnum) {
+  AsPlayer as(slot);
   object *obj = &Objects[Players[slot].objnum];
 
   // call the event to the multiplayer DLL's so they can do what they need
@@ -3540,6 +3564,7 @@ void PlayerSwitchToObserver(int slot, int observer_mode, int piggy_objnum) {
 
 // Stops a player from observing
 void PlayerStopObserving(int slot) {
+  AsPlayer as(slot);
   // call the event to the multiplayer DLL's so they can do what they need
   if (Game_mode & GM_MULTI) {
     DLLInfo.me_handle = Objects[Players[slot].objnum].handle;
@@ -3704,6 +3729,7 @@ bool PlayerIsShipAllowed(int pnum, int ship_index) {
 }
 
 void DoEnergyToShields(int pnum) {
+  AsPlayer as(pnum);
   float amount; // how much energy gets transfered
   static float last_play_time = 0;
 
@@ -3789,7 +3815,8 @@ void MakeAtuoWaypointList() {
     rp->flags &= ~RF_WAYPOINT;
 
   // Look through objects for waypoints
-  for (i = 0, objp = Objects; i <= Highest_object_index; i++, objp++) {
+  for (i = 0; i <= Highest_object_index; i++) {
+    objp = &Objects[i];
     if (objp->type == OBJ_WAYPOINT) {
       if (Num_waypoints < MAX_WAYPOINTS) {
         Waypoints[Num_waypoints].pos = objp->pos;
@@ -3853,6 +3880,7 @@ void MovePlayerToWaypoint(object *objp) {
 
 // Adds to the player's score & kill total
 void PlayerScoreAdd(int playernum, int points) {
+  AsPlayer as(playernum);
   // Add score
   if (points) {
 

@@ -136,6 +136,10 @@ static tToolTipData TG_TT_dest;
 static tToolTipData TG_TT_curr;
 static chunked_bitmap TG_Tooltipbitmap;
 static int TG_MouseOffset_x = -1, TG_MouseOffset_y = -1;
+#ifdef __DREAMCAST__
+bool DC_MouseInUse();
+static int TG_Chosen = -1; // in the order of the list, or -1 for none
+#endif
 // returns true if left < right
 bool TG_compare_slots(int left, int right) {
   int left_index, right_index;
@@ -534,6 +538,18 @@ void TCGoalsRenderCallback(void) {
   int mouse_x, mouse_y;
   ddio_MouseGetState(&mouse_x, &mouse_y, nullptr, nullptr);
   int index = FindHighlightedItem(mouse_x, mouse_y);
+#ifdef __DREAMCAST__
+  if (!DC_MouseInUse()) {
+    // Up and down choose the goal to describe
+    index = -1;
+    if (TG_Chosen >= 0 && TG_Chosen < TG_NumLines) {
+      const auto &line = TG_Lines[TG_SortedList[TG_Chosen]];
+      index = line.goal_index;
+      mouse_x = line.lx + 20;
+      mouse_y = line.by - 12;
+    }
+  }
+#endif
   char desc_buffer[1024], s_desc_buffer[1024], *ptr;
   ptr = desc_buffer;
   *ptr = '\0';
@@ -730,6 +746,12 @@ bool TelComGoalStatus(tTelComInfo *tcs) {
   TelcomRenderSetCallback(TCGoalsRenderCallback);
 
   TCGoalsBuildLineData();
+#ifdef __DREAMCAST__
+  TG_Chosen = -1;
+  TelCom_ClearCustomKeyEvents();
+  TelCom_AddCustomKeyEvent(KEY_DOWN, 0x13);
+  TelCom_AddCustomKeyEvent(KEY_UP, 0x14);
+#endif
 
   TG_CurrObjectiveArrow = bm_AllocLoadFileBitmap("CurrObjectiveArrow.ogf", 0);
 
@@ -743,6 +765,15 @@ bool TelComGoalStatus(tTelComInfo *tcs) {
 
     // Process all waiting events for the TelCom	(we may only want to handle this once a frame!)
     TelComHandleAllEvents(&Telcom_system);
+#ifdef __DREAMCAST__
+    tTCEvent evt;
+    while (TelCom_PopSystemEvent(&evt)) {
+      if (evt.id == 0x13)
+        TG_Chosen = std::min(TG_Chosen + 1, TG_NumLines - 1);
+      else if (evt.id == 0x14)
+        TG_Chosen = std::max(TG_Chosen - 1, -1);
+    }
+#endif
 
     TelcomRenderScreen();
     Descent->defer();

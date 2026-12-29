@@ -41,7 +41,11 @@
 
 #define MAX_LOD_SIZE (1 << (MAX_TERRAIN_LOD - 1))
 
+#ifdef __DREAMCAST__
+#define MAX_CELLS_TO_RENDER 8192
+#else
 #define MAX_CELLS_TO_RENDER 32768 // The maximum number of cells we can render in a frame
+#endif
 
 #define MAX_TERRAIN_HEIGHT 350.0f                              // Max height of our terrain
 #define TERRAIN_HEIGHT_INCREMENT (MAX_TERRAIN_HEIGHT / 255.0f) // Incremental jumps
@@ -80,6 +84,40 @@
 // Terrain cells are on a fixed grid so they have no x and z positions.  If you want the x and z
 // positions you must calculate them yourself: gridx*TERRAIN_SIZE and gridz*TERRAIN_SIZE
 
+#ifdef __DREAMCAST__
+// Half the size of the other version, for there are 66049 of these
+struct terrain_segment {
+  // Heights are always a multiple of this
+  struct height {
+    uint8_t steps;
+    operator float() const { return steps * TERRAIN_HEIGHT_INCREMENT; }
+    void operator=(float f) { steps = static_cast<uint8_t>(f / TERRAIN_HEIGHT_INCREMENT + 0.5f); }
+  };
+  struct fraction {
+    uint16_t value;
+    operator float() const { return value * (MAX_TERRAIN_HEIGHT / 65280.0f); } // so heights are exact
+    void operator=(float f) { value = static_cast<uint16_t>(f * (65280.0f / MAX_TERRAIN_HEIGHT) + 0.5f); }
+    void operator=(height h) { value = h.steps << 8; }
+    bool operator==(height h) const { return value == h.steps << 8; }
+  };
+
+  union {
+    uint8_t ypos; // Y position of the lower left corner of the terrain cell, in steps
+    height y;     // the same, as a float
+  };
+  uint8_t flags;   // various flags
+  fraction mody;   // The modified y position of this cell - used for LOD
+  int16_t objects; // Index of the first object in this cell
+  uint8_t l, r, g, b;
+};
+
+// Index into the tex_segment array
+inline int TerrainTexSeg(int n) {
+  return ((n / TERRAIN_WIDTH) >> 3) * TERRAIN_TEX_WIDTH + ((n % TERRAIN_WIDTH) >> 3);
+}
+// Which lightmap quad a cell belongs to
+inline int TerrainLightmapQuad(int n) { return ((n / TERRAIN_WIDTH) / 128) * 2 + (n % TERRAIN_WIDTH) / 128; }
+#else
 struct terrain_segment {
   float y;    // Y position of the lower left corner of the terrain cell
   float mody; // The modified y position of this cell - used for LOD
@@ -96,6 +134,14 @@ struct terrain_segment {
                  // it's the integer version of pos.y
   uint8_t pad;     // for alignment
 };
+
+extern terrain_segment Terrain_seg[(TERRAIN_WIDTH+1) * (TERRAIN_DEPTH+1)];
+
+// Index into the tex_segment array
+inline int TerrainTexSeg(int n) { return Terrain_seg[n].texseg_index; }
+// Which lightmap quad a cell belongs to
+inline int TerrainLightmapQuad(int n) { return Terrain_seg[n].lm_quad; }
+#endif
 
 struct terrain_tex_segment {
   uint8_t rotation;
@@ -179,7 +225,18 @@ struct terrain_normals {
 };
 
 extern uint8_t Terrain_dynamic_table[];
+#ifdef __DREAMCAST__
+// Stored, these would take a tenth of the memory (1.5 MB), so work them out when asked. Only the most detailed level exists.
+struct computed_terrain_normals {
+  terrain_normals operator[](int seg) const;
+};
+struct computed_terrain_normal_lods {
+  computed_terrain_normals operator[](int) const { return {}; }
+};
+inline constexpr computed_terrain_normal_lods TerrainNormals;
+#else
 extern terrain_normals *TerrainNormals[MAX_TERRAIN_LOD];
+#endif
 
 // Occlusion data for knowing what to draw
 extern uint8_t Terrain_occlusion_map[256][32];
@@ -195,7 +252,12 @@ extern int GlobalTransCount, TotalDepth;
 extern int TerrainEdgeTest[MAX_TERRAIN_LOD][16];
 
 extern terrain_render_info Terrain_list[];
-extern uint16_t TS_FrameCount;
+#ifdef __DREAMCAST__
+using terrain_frame = uint8_t; // there is one for each cell
+#else
+using terrain_frame = uint16_t;
+#endif
+extern terrain_frame TS_FrameCount;
 
 extern float VisibleTerrainZ;
 extern float Terrain_average_height;
@@ -243,8 +305,39 @@ extern uint8_t TerrainSelected[];
 extern int Num_terrain_selected;
 #endif
 
-extern uint16_t *Terrain_rotate_list; // which points have been sub/rotated this frame
+extern terrain_frame *Terrain_rotate_list; // which points have been sub/rotated this frame
+#ifdef __DREAMCAST__
+// As the array below, but only the parts in use take up memory. Elements aren't contiguous.
+class paged_point_buffer {
+public:
+  static constexpr int PAGE_SHIFT = 4, PAGE_SIZE = 1 << PAGE_SHIFT;
+  static constexpr int NUM_PAGES = TERRAIN_WIDTH * TERRAIN_DEPTH / PAGE_SIZE;
+
+  [[gnu::always_inline]] g3Point &operator[](int i) {
+    g3Point *&page = pages[i >> PAGE_SHIFT];
+    if (!page)
+      page = NewPage(i);
+    return page[i & (PAGE_SIZE - 1)];
+  }
+  // How many points there are at the address of this one, itself included
+  static int points_left(int i) { return PAGE_SIZE - (i & (PAGE_SIZE - 1)); }
+  // Forgets all points, so that their memory can be used for others. To be called before the world is rendered.
+  void Clear();
+  void Free();
+
+private:
+  // Pages are allocated in blocks
+  static constexpr int BLOCK_PAGES = 8;
+
+  g3Point *NewPage(int i);
+  g3Point *pages[NUM_PAGES] = {};
+  g3Point *blocks[NUM_PAGES / BLOCK_PAGES] = {};
+  int num_pages = 0; // in use
+};
+extern paged_point_buffer World_point_buffer; // Rotated points
+#else
 extern g3Point *World_point_buffer; // Rotated points
+#endif
 
 #define TSEARCH_FOUND_TERRAIN 0
 #define TSEARCH_FOUND_MINE 1

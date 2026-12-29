@@ -35,7 +35,7 @@ void WBFireBattery(object *obj, otype_wb_info *static_wb, int poly_wb_index, int
                    float damage_scalar = 1.0);
 
 void WBClearInfo(object *obj);
-void WBClearInfo(otype_wb_info static_wb[]);
+void WBClearInfo(otype_wb_info static_wb[], int count = MAX_WBS_PER_OBJ);
 
 void WBEnable(object *obj, int wb_index, bool f_enable);
 

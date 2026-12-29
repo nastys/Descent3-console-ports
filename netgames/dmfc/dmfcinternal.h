@@ -1916,17 +1916,17 @@ public:
   const char *GetLocalD3Dir(void);
   const tMission *GetCurrentMission(void);
   room *GetRooms(void);
-  object *GetObjects(void);
+  object_table GetObjects(void);
   terrain_segment *GetTerrainSegs(void);
   netgame_info *GetNetgameInfo(void);
   player *GetPlayers(void);
   netplayer *GetNetPlayers(void);
   ship *GetShips(void);
   weapon *GetWeapons(void);
-  texture *GetGameTextures(void);
+  texture_table GetGameTextures(void);
   vclip *GetGameVClips(void);
   ddgr_color *GetPlayerColors(void);
-  poly_model *GetGamePolyModels(void);
+  poly_model_table GetGamePolyModels(void);
   game_controls GetLastGameControls(void);
   int *GetPilotPicBitmapHandles(void);
   void GetViewerObjectPtr(object **v_obj);
@@ -1964,17 +1964,17 @@ public:
   tMission *Current_mission; // the current mission
   game_api API;
   room *Rooms;                  // rooms array
-  object *Objects;              // objects array
+  object_table Objects;              // objects array
   terrain_segment *Terrain_seg; // Terrain segment array
   netgame_info *Netgame;        // Netgame info
   player *Players;              // Player's array
   netplayer *NetPlayers;        // NetPlayer's array
   ship *Ships;                  // Ship's array
   weapon *Weapons;              // Weapon's array
-  texture *GameTextures;        // Texture's array
+  texture_table GameTextures;        // Texture's array
   vclip *GameVClips;            // VClip array
   ddgr_color *Player_colors;
-  poly_model *Poly_models;          // polymodel array
+  poly_model_table Poly_models;          // polymodel array
   game_controls Last_game_controls; // The last frame's set of control data
   int PilotPicBmpHandles[DLLMAX_PLAYERS];
   MenuItem Menu;
@@ -1985,7 +1985,7 @@ public:
   int *Multi_next_level;
   level_info *Level_info;
   void *GameArgs;
-  object_info *Object_info;
+  object_info_table Object_info;
 
   int Hard_max_players;
 

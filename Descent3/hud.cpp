@@ -414,6 +414,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "split_screen.h"
 #include "hud.h"
 #include "grdefs.h"
 #include "game.h"
@@ -437,6 +438,9 @@
 #include "gamecinematics.h"
 #include "CtlCfgElem.h"
 #include "ctlconfig.h"
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
+#endif
 
 //////////////////////////////////////////////////////////////////////////////
 //	constants
@@ -460,6 +464,7 @@ tStatMask Hud_stat_mask = 0;
 //	hud aspect
 float Hud_aspect_x = 1.0f;
 float Hud_aspect_y = 1.0f;
+int Hud_shift_x = 0, Hud_shift_y = 0;
 bool Small_hud_flag = false; // changes how hud items are drawn in small huds.
 
 // used by reticle system.
@@ -669,6 +674,23 @@ void SetHUDMode(tHUDMode mode) {
   //	clear the screen.
   Clear_screen = 4;
 
+#ifdef __DREAMCAST__
+  if (SplitActive()) {
+    // Each of them has all of their half, without a cockpit
+    if (mode == HUD_COCKPIT)
+      mode = HUD_FULLSCREEN;
+    if (mode == HUD_FULLSCREEN && !PlayingAsSecond()) // both share the items
+      LoadHUDConfig(HUD_resources.hud_inf_name);
+    uint16_t stat, graphical_stat;
+    Current_pilot.get_hud_data(nullptr, &stat, &graphical_stat);
+    SetHUDState(stat | STAT_SCORE | (Hud_stat_mask & STAT_FPS), graphical_stat);
+    if (mode != HUD_FULLSCREEN) // the items stay as they are for the other player
+      Hud_stat_mask = STAT_MESSAGES | (Hud_stat_mask & STAT_FPS);
+    Hud_mode = mode;
+    return;
+  }
+#endif
+
   //	free poly model of cockpit if we're not switching to a cockpit mode.
   if (Hud_mode == HUD_COCKPIT && IsValidCockpit()) {
     if (mode == HUD_LETTERBOX || mode == HUD_OBSERVER) {
@@ -765,6 +787,35 @@ redo_hud_switch:
 
   Hud_mode = mode;
 }
+
+#ifdef __DREAMCAST__
+void SwapHudState(tHUDMode &mode, tStatMask &mask) {
+  std::swap(Hud_mode, mode);
+  std::swap(Hud_stat_mask, mask);
+}
+
+static tHUDMode Mode_before_split;
+
+// Not with SetHUDMode(), which would close the cockpit slowly and save it as what the player wants
+void HudEnterSplit() {
+  Mode_before_split = Hud_mode;
+  if (Hud_mode == HUD_COCKPIT && IsValidCockpit())
+    QuickCloseCockpit();
+  for (const int slot : {Player_num, Second_player}) {
+    AsPlayer as(slot);
+    SetHUDMode(HUD_FULLSCREEN);
+  }
+}
+
+void HudLeaveSplit() {
+  if (GetScreenMode() != SM_GAME) {
+    Hud_mode = Mode_before_split;
+    return;
+  }
+  Hud_mode = HUD_OBSERVER;
+  SetHUDMode(Mode_before_split);
+}
+#endif
 
 //	the current cockpit mode;
 tHUDMode GetHUDMode() { return Hud_mode; }
@@ -1211,6 +1262,10 @@ void RenderHUDFrame() {
   Hud_aspect_x = (float)Game_window_w / DEFAULT_HUD_WIDTH;
   Hud_aspect_y = (float)Game_window_h / DEFAULT_HUD_HEIGHT;
   Small_hud_flag = (((float)Game_window_w / (float)Max_window_w) <= 0.80f) ? true : false;
+#ifdef __DREAMCAST__
+  if (SplitActive())
+    Hud_aspect_x = Hud_aspect_y = 1.0f; // see ShiftForSplit()
+#endif
 
   //	render special missile hud if available
   if (Players[Player_num].guided_obj && !Guided_missile_smallview) {
@@ -1225,7 +1280,13 @@ void RenderHUDFrame() {
       RenderHUDItems(Hud_stat_mask);
       RenderCockpit(); // needed to render animated deactivation sequence and should be dormant
       if (Game_toggles.show_reticle) {
+#ifdef __DREAMCAST__
+        DC_SetFlatDepth(0.8f); // about where one aims
+#endif
         RenderReticle();
+#ifdef __DREAMCAST__
+        DC_SetFlatDepth(0);
+#endif
       }
       break;
 
@@ -1233,7 +1294,13 @@ void RenderHUDFrame() {
       RenderHUDItems(Hud_stat_mask);
       RenderCockpit(); // called when cockpit is activating and functioning.
       if (Game_toggles.show_reticle) {
+#ifdef __DREAMCAST__
+        DC_SetFlatDepth(0.8f); // about where one aims
+#endif
         RenderReticle();
+#ifdef __DREAMCAST__
+        DC_SetFlatDepth(0);
+#endif
       }
       break;
 
@@ -1253,7 +1320,10 @@ void RenderHUDFrame() {
   }
 
   // Do dll stuff
-  CallGameDLL(EVT_CLIENT_HUD_INTERVAL, &DLLInfo);
+#ifdef __DREAMCAST__
+  if (!SplitActive()) // see DrawSplitViews()
+#endif
+    CallGameDLL(EVT_CLIENT_HUD_INTERVAL, &DLLInfo);
 
   rend_SetZBufferState(1);
 }
@@ -1334,6 +1404,26 @@ void RenderAuxHUDFrame() {
   HUD_msg_con.Draw();
 }
 
+#ifdef __DREAMCAST__
+// What does this if no button has been chosen for it
+static char *DefaultBindingText(int fid) {
+  static char forward[] = "Right trigger", reverse[] = "Left trigger", stick[] = "Stick";
+  switch (fid) {
+  case ctfFORWARD_BUTTON:
+    return forward;
+  case ctfREVERSE_BUTTON:
+    return reverse;
+  case ctfPITCH_UPBUTTON:
+  case ctfPITCH_DOWNBUTTON:
+  case ctfHEADING_LEFTBUTTON:
+  case ctfHEADING_RIGHTBUTTON:
+    return stick;
+  default:
+    return nullptr;
+  }
+}
+#endif
+
 char *GetControllerBindingText(int fidcont) {
   static char *cont_bind_txt;
   ct_type ctype[CTLBINDS_PER_FUNC];
@@ -1343,6 +1433,9 @@ char *GetControllerBindingText(int fidcont) {
   if (-1 == fidcont)
     return nullptr;
   cont_bind_txt = nullptr;
+#ifdef __DREAMCAST__
+  const int function = fidcont;
+#endif
   fidcont = CtlFindBinding(fidcont, false);
   if (fidcont == -1) // DAJ -1FIX
     return nullptr;
@@ -1353,6 +1446,10 @@ char *GetControllerBindingText(int fidcont) {
   uint8_t one_ctrlbind = cfgparts.ctrl_0;
 
   cont_bind_txt = (char *)cfg_binding_text(ctype[0], one_ctrlbind, one_binding);
+#ifdef __DREAMCAST__
+  if (!cont_bind_txt || !*cont_bind_txt)
+    return DefaultBindingText(function);
+#endif
   return cont_bind_txt;
 }
 
@@ -1364,6 +1461,9 @@ char *GetKeyBindingText(int fidkey) {
   tCfgDataParts cfgparts;
   if (-1 == fidkey)
     return nullptr;
+#ifdef __DREAMCAST__
+  return nullptr; // hardly anyone has a keyboard, and "A" would be taken for the button
+#endif
   key_bind_txt = nullptr;
   fidkey = CtlFindBinding(fidkey, true);
   if (fidkey == -1) // DAJ -1FIX
@@ -1377,6 +1477,12 @@ char *GetKeyBindingText(int fidkey) {
   key_bind_txt = (char *)cfg_binding_text(ctype[0], one_ctrlbind, one_binding);
   return key_bind_txt;
 }
+
+#ifdef __DREAMCAST__
+#define AxisText(f) nullptr // DefaultBindingText() names the stick
+#else
+#define AxisText(f) GetControllerBindingText(f)
+#endif
 
 void DoEnabledControlsLine(const char *controlp, const char *keyp, const char *label, int y, const char *axis = nullptr) {
   char control_text[200] = "";
@@ -1401,6 +1507,24 @@ void DoEnabledControlsLine(const char *controlp, const char *keyp, const char *l
 extern bool Demo_make_movie;
 
 #define HUD_KEYS_NEXT_LINE hudconty += 14
+
+#ifdef __DREAMCAST__
+// In half of the screen, items have their usual size but are closer together. The positions are those in hud.inf and its
+// relatives, and in the game modes.
+static void ShiftForSplit(const tHUDItem &item) {
+  const bool graphical = item.stat & (STAT_GRAPHICAL | STAT_SPECIAL);
+  const bool own = graphical || item.render_fn || item.type >= HUD_ITEM_SCORE;
+  const int x = own ? item.x : item.tx, y = own ? item.y : item.ty;
+  const bool gauges = x >= 200 && x < 420 && y >= 300; // shields, energy and so on
+  if (Split_direction == SPLIT_LEFT_RIGHT) {
+    Hud_shift_x = x < 60 ? 0 : x < 200 ? -94 : x < 420 ? -160 : x < 490 ? -218 : -320;
+    Hud_shift_y = 0;
+  } else {
+    Hud_shift_x = gauges ? -250 : x >= 60 && x < 200 && y >= 300 ? 45 : x < 60 && y >= 200 && y < 300 ? 150 : 0;
+    Hud_shift_y = y < 200 ? 0 : y < 300 ? -120 : -240;
+  }
+}
+#endif
 
 //	iterate through entire hud item list to draw.
 void RenderHUDItems(tStatMask stat_mask) {
@@ -1477,6 +1601,10 @@ void RenderHUDItems(tStatMask stat_mask) {
       continue; // skip items renderered differently on a small hud if we are in a small hud (see RenderAUXHUDFrame)
     }
     if ((stat_mask & HUD_array[i].stat)) {
+#ifdef __DREAMCAST__
+      if (SplitActive())
+        ShiftForSplit(HUD_array[i]);
+#endif
       if (!HUD_array[i].render_fn) {
         HudDisplayRouter(&HUD_array[i]);
       } else {
@@ -1484,6 +1612,7 @@ void RenderHUDItems(tStatMask stat_mask) {
       }
     }
   }
+  Hud_shift_x = Hud_shift_y = 0;
   if (Demo_flags == DF_RECORDING) {
     RenderHUDTextFlags(HUDTEXT_CENTERED, GR_BLUE, HUD_ALPHA, 0, 10, 300, TXT_RECORDINGDEMO);
   } else if (Demo_flags == DF_PLAYBACK) {
@@ -1559,7 +1688,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_PITCHUP) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_PITCHUP) && (pp->controller_bitflags & PCBF_PITCHDOWN)) {
-        axis = GetControllerBindingText(ctfPITCH_DOWNAXIS);
+        axis = AxisText(ctfPITCH_DOWNAXIS);
       }
       keyp = GetKeyBindingText(ctfPITCH_UPKEY);
       controlp = GetControllerBindingText(ctfPITCH_UPBUTTON);
@@ -1571,7 +1700,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_PITCHDOWN) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_PITCHUP) && (pp->controller_bitflags & PCBF_PITCHDOWN)) {
-        axis = GetControllerBindingText(ctfPITCH_DOWNAXIS);
+        axis = AxisText(ctfPITCH_DOWNAXIS);
       }
       keyp = GetKeyBindingText(ctfPITCH_DOWNKEY);
       controlp = GetControllerBindingText(ctfPITCH_DOWNBUTTON);
@@ -1583,7 +1712,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     /*
     else if((pp->controller_bitflags & PCBF_HEADINGLEFT) && (pp->controller_bitflags & PCBF_HEADINGRIGHT))
     {
-            axis = GetControllerBindingText(ctfHEADING_RIGHTAXIS);
+            axis = AxisText(ctfHEADING_RIGHTAXIS);
             DoEnabledControlsLine(NULL,NULL,"Pitch",hudconty);
             HUD_KEYS_NEXT_LINE;
 
@@ -1592,7 +1721,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_HEADINGLEFT) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_HEADINGLEFT) && (pp->controller_bitflags & PCBF_HEADINGRIGHT)) {
-        axis = GetControllerBindingText(ctfHEADING_RIGHTAXIS);
+        axis = AxisText(ctfHEADING_RIGHTAXIS);
       }
       keyp = GetKeyBindingText(ctfHEADING_LEFTKEY);
       controlp = GetControllerBindingText(ctfHEADING_LEFTBUTTON);
@@ -1604,7 +1733,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_HEADINGRIGHT) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_HEADINGLEFT) && (pp->controller_bitflags & PCBF_HEADINGRIGHT)) {
-        axis = GetControllerBindingText(ctfHEADING_RIGHTAXIS);
+        axis = AxisText(ctfHEADING_RIGHTAXIS);
       }
       keyp = GetKeyBindingText(ctfHEADING_RIGHTKEY);
       controlp = GetControllerBindingText(ctfHEADING_RIGHTBUTTON);
@@ -1616,7 +1745,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_BANKLEFT) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_BANKLEFT) && (pp->controller_bitflags & PCBF_BANKLEFT)) {
-        axis = GetControllerBindingText(ctfBANK_RIGHTAXIS);
+        axis = AxisText(ctfBANK_RIGHTAXIS);
       }
       keyp = GetKeyBindingText(ctfBANK_LEFTKEY);
       controlp = GetControllerBindingText(ctfBANK_LEFTBUTTON);
@@ -1628,7 +1757,7 @@ void RenderHUDItems(tStatMask stat_mask) {
     if (pp->controller_bitflags & PCBF_BANKRIGHT) {
       axis = nullptr;
       if ((pp->controller_bitflags & PCBF_BANKLEFT) && (pp->controller_bitflags & PCBF_BANKLEFT)) {
-        axis = GetControllerBindingText(ctfBANK_RIGHTAXIS);
+        axis = AxisText(ctfBANK_RIGHTAXIS);
       }
       keyp = GetKeyBindingText(ctfBANK_RIGHTKEY);
       controlp = GetControllerBindingText(ctfBANK_RIGHTBUTTON);
@@ -1996,6 +2125,10 @@ static inline void draw_reticle_sub(int cx, int cy, int rw, int rh, uint16_t on_
 
 //	renders the reticle
 void RenderReticle() {
+#ifdef __DREAMCAST__
+  if (SplitActive())
+    ResetReticle(); // they can have different weapons
+#endif
   static uint16_t primary_index_last_frame = 0xffff;
   static bool quad_primary_last_frame = false;
   player *player = &Players[Player_num];
@@ -2013,6 +2146,12 @@ void RenderReticle() {
   int cy = Ret_y_off + (FIXED_SCREEN_HEIGHT >> 1) + 6;
   int rw = RET_IMAGE_WIDTH;
   int rh = RET_IMAGE_HEIGHT;
+#ifdef __DREAMCAST__
+  if (SplitActive()) {
+    cx += (Game_window_w - FIXED_SCREEN_WIDTH) / 2;
+    cy += (Game_window_h - FIXED_SCREEN_HEIGHT) / 2;
+  }
+#endif
 
   //	quad weapon check hack (any weapon states that change should be noted here.)
   if (prim_dyn_wb->flags & DWBF_QUAD) {

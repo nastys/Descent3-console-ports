@@ -168,9 +168,12 @@
 #include "mem.h"
 #include "pserror.h"
 #include "pstypes.h"
+#ifdef __DREAMCAST__
+#include "renderer.h"
+#endif
 #include "vclip.h"
 
-vclip GameVClips[MAX_VCLIPS];
+vclip GameVClips[MAX_VCLIPS] VM_BSS;
 int Num_vclips = 0;
 
 #define DEFAULT_FRAMETIME .07f
@@ -335,6 +338,9 @@ void PageInVClip(int vcnum) {
   }
 
   for (int i = 0; i < vc->num_frames; i++) {
+#ifdef __DREAMCAST__
+    const int frame_offset = cftell(infile);
+#endif
     int n = bm_AllocLoadBitmap(infile, mipped);
 
     ASSERT(n > 0);
@@ -396,6 +402,10 @@ void PageInVClip(int vcnum) {
 
     ASSERT(n >= 0);
     vc->frames[i] = n; // assign frame to bitmap
+#ifdef __DREAMCAST__
+    bm_SetPixelSource(n, vc->name, frame_offset, mipped);
+    rend_PreUploadTextureToCard(n, MAP_TYPE_BITMAP); // all frames together don't fit in memory
+#endif
   }
 
   cfclose(infile);

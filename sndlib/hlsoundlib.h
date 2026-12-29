@@ -209,6 +209,7 @@
 
 #include "ssl_lib.h"
 #include "object.h"
+#include "paged_array.h"
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -245,10 +246,23 @@ public:
   } m_link_info;
 };
 
+#ifdef __DREAMCAST__
+inline void InitUnusedSoundObject(sound_object &s) {
+  s.m_obj_type_flags = SIF_UNUSED;
+  s.m_sound_index = -1;
+  s.m_hlsound_uid = -1;
+}
+#endif
+
 class hlsSystem {
   int m_f_hls_system_init;
 
+#ifdef __DREAMCAST__
+  // Every looping sound in the level has one, heard or not, which can be hundreds
+  paged_array<sound_object, MAX_SOUND_OBJECTS, 5, InitUnusedSoundObject> m_sound_objects;
+#else
   class sound_object m_sound_objects[MAX_SOUND_OBJECTS];
+#endif
 
   float m_master_volume;
   int m_sounds_played;
@@ -258,6 +272,8 @@ class hlsSystem {
   int n_lls_sounds;        // number of sounds that we want the low level mixer to mix.
 
   bool Emulate3dSound(int sound_obj_index);
+  // The same for one listener
+  bool ComputePlayInfoFor(int sound_obj_index, vector *virtual_pos, vector *virtual_vel, float *adjusted_volume);
   bool ComputePlayInfo(int sound_obj_index, vector *virtual_pos, vector *virtual_vel, float *adjusted_volume);
 
   inline int MakeUniqueId(int sound_obj_index);

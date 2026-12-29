@@ -35,6 +35,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "gameloop.h"
 #include "appdatabase.h"
 #include "application.h"
 #include "args.h"
@@ -51,6 +52,17 @@
 #include "debug.h"
 #endif
 
+#ifdef __DREAMCAST__
+#include <arch/arch.h>
+#include <arch/mmu.h>
+#include <arch/irq.h>
+#include <dc/fs_dcload.h>
+#include <dc/maple.h>
+#include <dc/pvr.h>
+#include <dc/spu.h>
+#include "sd_card.h"
+#endif
+
 std::filesystem::path orig_pwd;
 
 static volatile char already_tried_signal_cleanup = 0;
@@ -59,13 +71,65 @@ void just_exit() {
   ddio_InternalClose(); // try to reset serial port.
 
   SDL_Quit();
-#if defined(POSIX)
+#if defined(POSIX) && !defined(__DREAMCAST__)
   sync(); // just in case.
+#endif
+#ifdef __DREAMCAST__
+  if (DC_HaveSdCard())
+    DC_SyncSdCard();
+  // Without dcload there is nothing to return to, and doing so would hang. Start the console again instead.
+  if (dcload_type == DCLOAD_TYPE_NONE) {
+    DC_Restart();
+  }
 #endif
   _exit(0);
 }
 
-#if defined(POSIX)
+#if defined(__DREAMCAST__)
+#include <exception>
+#include <new>
+#include <kos/dbglog.h>
+#include <kos/thread.h>
+#include "debug.h"
+#include "pserror.h"
+#include "gamesequence.h"
+#include "memory_card.h"
+#include "../dreamcast/hog_io.h"
+
+// The controller works the menus whenever the player isn't flying
+bool DC_ControllerIsForPlaying = false;
+
+static bool ControllerDrivesMenus() {
+  if (DC_ControllerIsForPlaying) // while a button is being chosen for something
+    return false;
+  if (GetFunctionMode() != GAME_MODE || GetGameState() != GAMESTATE_LVLPLAYING) {
+    DC_CloseNetgameScreen();
+    return true;
+  }
+  return Game_interface_mode != GAME_INTERFACE || DC_NetgameScreenIsOpen();
+}
+
+// Uncaught exceptions would otherwise restart the console without a word
+static void ShowUncaughtException() {
+  const char *message = "Unknown exception";
+  try {
+    if (std::current_exception())
+      throw;
+  } catch (const std::bad_alloc &) {
+    message = "Out of memory";
+  } catch (const std::exception &e) {
+    message = e.what();
+  } catch (...) {
+  }
+  Debug_MessageBox(OSMBOX_OK, "Descent 3 has stopped", message);
+  DC_Restart();
+}
+
+void install_signal_handlers() {
+  DC_ControllerDrivesMenus = ControllerDrivesMenus;
+  std::set_terminate(ShowUncaughtException);
+}
+#elif defined(POSIX)
 void fatal_signal_handler(int signum) {
   switch (signum) {
   case SIGHUP:
@@ -188,8 +252,44 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPSTR szCmdLine, int nC
   GatherArgs(szCmdLine);
   bool enable_winconsole = FindArg("-winconsole");
 #else
+#ifdef __DREAMCAST__
+static int GameMain(char *argv[]);
+
+// The game needs more stack than programs are given at first
 int main(int argc, char *argv[]) {
+  static char *no_args[] = {const_cast<char *>("descent3"), nullptr};
+  kthread_attr_t attr = {};
+  attr.stack_size = 192 * 1024;
+  attr.prio = PRIO_DEFAULT;
+  attr.label = "game";
+  kthread_t *thread = thd_create_ex(
+      &attr, [](void *args) -> void * { return reinterpret_cast<void *>(GameMain(static_cast<char **>(args))); },
+      argc > 0 && argv ? argv : no_args);
+  if (thread)
+    thd_join(thread, nullptr);
+  return 0;
+}
+
+extern void DC_ShowCrashes(); // dreamcast/error_screen.cpp
+
+static int GameMain(char *argv[]) {
+  DC_ShowCrashes();
+#else
+int main(int argc, char *argv[]) {
+#endif
   GatherArgs(argv);
+#ifdef __DREAMCAST__
+  // There is no command line, so options can be put in a file next to the game data
+  if (FILE *args_file = DC_OpenFile((std::filesystem::path(SDL_GetBasePath()) / "args.txt").c_str())) {
+    char line[256];
+    if (fgets(line, sizeof(line), args_file)) {
+      line[strcspn(line, "\r\n")] = '\0';
+      if (line[0])
+        GatherArgs(line);
+    }
+    fclose(args_file);
+  }
+#endif
   bool enable_winconsole = true;
 #endif
 
@@ -206,7 +306,17 @@ int main(int argc, char *argv[]) {
   if (loglevel_farg) {
     log_level = plog::severityFromString(GameArgs[loglevel_farg + 1]);
   }
+#ifdef __DREAMCAST__
+  else
+    log_level = plog::fatal; // see below: some warnings come in every frame
+#endif
   InitLog(log_level, FindArg("-logfile"), enable_winconsole);
+#ifdef __DREAMCAST__
+  // KallistiOS writes a message each time video, sound or main memory is full, although the game expects that. The serial
+  // port takes 6 ms for each, whether anything is connected or not.
+  if (!loglevel_farg)
+    dbglog_set_level(DBG_CRITICAL);
+#endif
 
   LOG_INFO.printf("Welcome to Descent 3 v%d.%d.%d %s", D3_MAJORVER, D3_MINORVER, D3_BUILD, D3_GIT_HASH);
 
@@ -221,6 +331,10 @@ int main(int argc, char *argv[]) {
   }
 
   install_signal_handlers();
+
+#ifdef __DREAMCAST__
+  DC_RestoreFiles();
+#endif
 
   // Initialize our OS Object.  This could be a game dependant OS object, or a default OS object.
   // Once we create it, if successful, we can start the game.
@@ -257,7 +371,7 @@ int main(int argc, char *argv[]) {
   }
 
   bool run_d3 = true;
-#if defined(POSIX)
+#if defined(POSIX) && !defined(__DREAMCAST__)
   if (flags & APPFLAG_USESERVICE) {
     run_d3 = false;
     pid_t np = fork();

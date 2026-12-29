@@ -641,6 +641,7 @@
 
 #include <algorithm>
 
+#include "split_screen.h"
 #include "multisafe.h"
 #include "weather.h"
 #include "room.h"
@@ -935,7 +936,8 @@ void msafe_GetValue(int type, msafe_struct *mstruct) {
   }
   case MSAFE_OBJECT_COUNT_TYPE: {
     int i, count = 0;
-    for (i = 0, objp = Objects; i <= Highest_object_index; i++, objp++) {
+    for (i = 0; i <= Highest_object_index; i++) {
+      objp = &Objects[i];
       if ((objp->type == mstruct->type) && (objp->id == mstruct->id))
         count++;
     }
@@ -1647,14 +1649,16 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
     ASSERT(MOBJ->type == OBJ_PLAYER);
     Players[MOBJ->id].damage_scalar = mstruct->scalar;
     break;
-  case MSAFE_OBJECT_ADD_WEAPON:
+  case MSAFE_OBJECT_ADD_WEAPON: {
     if (!VALIDATE_OBJECT(mstruct->objhandle))
       return;
     ASSERT(MOBJ->type == OBJ_PLAYER);
+    AsPlayer as(MOBJ);
     AddWeaponToPlayer(MOBJ->id, mstruct->index, mstruct->ammo);
     if (MOBJ->id == Player_num)
       send_it = 0; // Don't send because the server is picking it up
     break;
+  }
   case MSAFE_OBJECT_DAMAGE_OBJECT:
     if (!VALIDATE_OBJECT(mstruct->objhandle))
       return;
@@ -1945,6 +1949,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       mstruct->objhandle = Objects[Players[slot].objnum].handle;
     } else
       slot = -1; // all players
+    AsPlayer as(slot);
     if ((slot == -1) || (slot == Player_num))
       mstruct->sound_handle = StreamPlay(mstruct->name, mstruct->volume, mstruct->flags);
     if ((Game_mode & GM_MULTI) && Netgame.local_role == LR_SERVER && slot == Player_num)
@@ -1961,6 +1966,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       mstruct->objhandle = Objects[Players[slot].objnum].handle;
     } else
       slot = -1; // all players
+    AsPlayer as(slot);
     if ((slot == -1) || (slot == Player_num))
       mstruct->sound_handle = Sound_system.Play2dSound(mstruct->index, SND_PRIORITY_HIGHEST, mstruct->volume);
     else
@@ -1995,6 +2001,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       mstruct->objhandle = Objects[Players[slot].objnum].handle;
     } else
       slot = -1; // all players
+    AsPlayer as(slot);
     if ((slot == -1) || (slot == Player_num))
       D3MusicSetRegion(mstruct->index);
     if ((Game_mode & GM_MULTI) && Netgame.local_role == LR_SERVER && slot == Player_num)
@@ -2027,6 +2034,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       mstruct->objhandle = Objects[Players[slot].objnum].handle;
     } else
       slot = -1; // all players
+    AsPlayer as(slot);
     if ((slot == -1) || (slot == Player_num)) {
       char message[256];
       bool gb = XlateGBMessage(message, mstruct->message);
@@ -2053,6 +2061,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       mstruct->objhandle = Objects[Players[slot].objnum].handle;
     } else
       slot = -1; // all players
+    AsPlayer as(slot);
     if ((slot == -1) || (slot == Player_num)) {
       AddGameMessage(mstruct->message);
       char message2[256];
@@ -2336,6 +2345,7 @@ void msafe_CallFunction(uint8_t type, msafe_struct *mstruct) {
       otype_wb_info *wb = &ship->static_wb[mstruct->index];
       ASSERT(wb != nullptr);
       // check if the player has the weapon
+      AsPlayer as(player);
       bool have_weapon = PlayerHasWeapon(player->id, mstruct->index);
       if (!have_weapon && mstruct->count <= 0) {
         // nothing to do
@@ -2465,6 +2475,7 @@ bool HandleCounterMeasurePowerups(char *pname, msafe_struct *mstruct, uint8_t *p
 bool HandleInventoryPowerups(char *pname, msafe_struct *mstruct, uint8_t *pickup);
 // Does whatever magic needs to be done to get the default powerups to work
 void msafe_DoPowerup(msafe_struct *mstruct) {
+  AsPlayer as(IOBJ);
   char pname[255];
   strcpy(pname, Object_info[MOBJ->id].name);
   ASSERT(MOBJ->type == OBJ_POWERUP);

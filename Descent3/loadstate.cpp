@@ -279,7 +279,11 @@ int LoadGameState(const std::filesystem::path &pathname) {
   // read in header and do version check.
   cf_ReadBytes((uint8_t *)desc, sizeof(desc), fp);
   version = (uint16_t)cf_ReadShort(fp);
+#ifdef __DREAMCAST__
+  if (version != GAMESAVE_VERSION) {
+#else
   if (version < GAMESAVE_OLDVER) {
+#endif
     Int3();
     retval = LGS_OUTDATEDVER;
     goto loadsg_error;
@@ -288,6 +292,10 @@ int LoadGameState(const std::filesystem::path &pathname) {
   retval = LGSSnapshot(fp); // read and clear snapshot.
   if (retval > 0) {
     bm_FreeBitmap(retval);
+  } else if (retval < 0) {
+    // The rest can't be read, as where the snapshot ends is unknown
+    retval = LGS_OBJECTSCORRUPT;
+    goto loadsg_error;
   }
 
   // Gamesave_read_version=version;
@@ -464,9 +472,13 @@ bool GetGameStateInfo(const std::filesystem::path &pathname, char *description, 
 int LGSXlateTables(CFILE *fp) {
   START_VERIFY_SAVEFILE(fp);
   int retval = LGS_OK;
-  int16_t i, num, index;
+  [[maybe_unused]] int16_t i, num, index;
   char name[64];
 
+#ifdef __DREAMCAST__
+  if (!LGSTables(fp, gs_Xlates))
+    return LGS_OUTDATEDVER;
+#else
   //	load object info translation table
   BUILD_XLATE_TABLE(gs_Xlates->obji_indices, MAX_OBJECT_IDS, FindObjectIDName);
 
@@ -484,6 +496,7 @@ int LGSXlateTables(CFILE *fp) {
 
   // read in limited texture name list.
   BUILD_XLATE_TABLE(gs_Xlates->tex_handles, MAX_TEXTURES, FindTextureName);
+#endif
 
   // read in limited bitmap name list.  this is a slightly diff format than above to save space
   BUILD_MINI_XLATE_TABLE(gs_Xlates->bm_handles, bm_FindBitmapName);
@@ -497,6 +510,12 @@ int LGSMission(const std::filesystem::path &msnname, int level) {
   //	we will free the mission.
   //	Free any game objects/etc that needs to be done when ending a level here.
   FreeScriptsForLevel();
+
+#ifdef __DREAMCAST__
+  // There isn't room for what the old level used as well as the new one
+  extern void FlushDataCache(); // gamesequence.cpp
+  FlushDataCache();
+#endif
 
   Osiris_DisableCreateEvents();
   if (LoadMission(msnname)) {
@@ -975,6 +994,7 @@ int LGSObjects(CFILE *fp, int version) {
       Osiris_EnableEvents(OEM_OBJECTS | OEM_TRIGGERS | OEM_LEVELS);
     }
 
+    ObjReserve(i);
     op = &Objects[i];
     op->lighting_render_type = l_rend_type;
 
@@ -1019,6 +1039,9 @@ int LGSObjects(CFILE *fp, int version) {
     } else {
       op->name = nullptr;
     }
+#ifdef __DREAMCAST__
+    ObjNameChanged(op);
+#endif
 
     //	Kill any script thread associated with this object.
 
@@ -1341,6 +1364,15 @@ int LGSObjects(CFILE *fp, int version) {
       InitObjectScripts(op);
     }
 
+#ifdef __DREAMCAST__
+    // The box was only saved if it can't be worked out
+    if (op->min_xyz == vector{} && op->max_xyz == vector{}) {
+      matrix orient = objmat[i];
+      ObjSetOrient(op, &orient);
+      ObjSetAABB(op);
+    }
+#endif
+
     //	special case saves
     retval = LGSObjSpecial(fp, op);
     if (retval != LGS_OK)
@@ -1367,6 +1399,9 @@ int LGSObjects(CFILE *fp, int version) {
     Objects[i].next = -1;
     Objects[i].prev = -1;
   }
+#ifdef __DREAMCAST__
+  ObjUpdateAllSummaries();
+#endif
   for (i = 0; i < MAX_ROOMS; i++) {
     Rooms[i].objects = -1;
   }
@@ -1445,8 +1480,15 @@ int LGSObjAI(CFILE *fp, ai_frame **pai) {
   if (size != sizeof(ai_frame))
     return LGS_OUTDATEDVER;
 
-  auto ai = *pai = mem_rmalloc<ai_frame>();
+  auto ai = *pai = AIAllocFrame();
+#ifdef __DREAMCAST__
+  goal *goals = ai->goals;
   cf_ReadBytes((uint8_t *)ai, size, fp);
+  ai->goals = goals;
+  cf_ReadBytes(reinterpret_cast<uint8_t *>(goals), MAX_GOALS * sizeof(goal), fp);
+#else
+  cf_ReadBytes((uint8_t *)ai, size, fp);
+#endif
 
   return LGS_OK;
 }
@@ -1577,8 +1619,9 @@ int LGSMatcens(CFILE *fp) {
   return LGS_OK;
 }
 
+// Returns 0 if there is none, or -1 if it can't be read
 int LGSSnapshot(CFILE *fp) {
-  int bm_handle = -1;
+  int bm_handle = 0;
   int8_t valid_snapshot = 0;
 
   // get snapshot byte

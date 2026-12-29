@@ -338,6 +338,9 @@ extern bool Hud_show_controls;
 #define HUD_X(_x) ((float)(_x) * Hud_aspect_x)
 #define HUD_Y(_y) ((float)(_y) * Hud_aspect_y)
 
+// where the item which is being drawn is moved to, for screens of another shape
+extern int Hud_shift_x, Hud_shift_y;
+
 //	number of shield frames in gauge
 #define NUM_SHIELD_GAUGE_FRAMES 5
 #define SHIELD_GAUGE_FRAME_FULL 0
@@ -625,6 +628,8 @@ void LGSGameMessages(CFILE *fp);
 
 // toggles game message console (you usually call this.)
 void ToggleGameMessageConsole();
+bool HUDMessageConsoleOpen();
+bool GameMessageConsoleOpen();
 
 // game message console
 void OpenGameMessageConsole();

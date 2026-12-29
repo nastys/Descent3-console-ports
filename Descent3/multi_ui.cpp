@@ -315,6 +315,7 @@
 #include <regex>
 #include <string>
 
+#include "split_screen.h"
 #include "args.h"
 #include "ui.h"
 #include "log.h"
@@ -326,7 +327,13 @@
 #include "multi_dll_mgr.h"
 #include "multi_save_settings.h"
 #include "multi_ui.h"
+#include "mem.h"
 #include "networking.h"
+#ifdef __DREAMCAST__
+#include "network.h"
+#include "init.h"
+extern uint16_t Gameport;
+#endif
 #include "player.h"
 #include "manage.h"
 #include "menu.h"
@@ -357,10 +364,10 @@
 #define HELP_MULTI_MENU_Y (240 - (MAIN_MULTI_MENU_H / 2))
 
 #define MAX_HELP_TEXT_LEN 1000
-char HelpText1[MAX_HELP_TEXT_LEN];
-char HelpText2[MAX_HELP_TEXT_LEN];
-char HelpText3[MAX_HELP_TEXT_LEN];
-char HelpText4[MAX_HELP_TEXT_LEN];
+VM_BSS char HelpText1[MAX_HELP_TEXT_LEN];
+VM_BSS char HelpText2[MAX_HELP_TEXT_LEN];
+VM_BSS char HelpText3[MAX_HELP_TEXT_LEN];
+VM_BSS char HelpText4[MAX_HELP_TEXT_LEN];
 
 int MultiDLLGameStarting = 0;
 
@@ -375,6 +382,67 @@ void DisplayNetDLLHelp(const char *topic);
 #define UID_MULTILB 0x1000
 
 #define PXO_NAME "Parallax Online"
+
+#ifdef __DREAMCAST__
+// Connects the console to the network, if it isn't yet
+static bool StartNetwork() {
+  if (DC_NetworkState() == DC_NetState::Up)
+    return true;
+  // Dialing takes a while, so give a chance to fix the number. Without a provider, it doesn't matter what it is.
+  char number[40] = "";
+  int len = sizeof(number) - 1;
+  if (DC_NeedsModem()) {
+    Database->read("PhoneNumber", number, &len);
+    if (!number[0])
+      snprintf(number, sizeof(number), "%s", DC_SavedPhoneNumber()[0] ? DC_SavedPhoneNumber() : "5551234");
+    if (!DoEditDialog("Phone number to dial", number, sizeof(number) - 1))
+      return false;
+    Database->write("PhoneNumber", number, strlen(number) + 1);
+  }
+  DC_StartNetwork(number);
+  const char *shown = nullptr;
+  bool canceled = false;
+  while (DC_NetworkState() == DC_NetState::Starting && !canceled) {
+    if (shown != DC_NetworkMessage()) {
+      if (shown)
+        CloseSplashScreen();
+      shown = DC_NetworkMessage();
+      CreateSplashScreen(shown, 1);
+    }
+    canceled = PollUI() == 99; // it goes on, so the next try finds it finished or nearly so
+  }
+  if (shown)
+    CloseSplashScreen();
+  if (canceled)
+    return false;
+  if (DC_NetworkState() != DC_NetState::Up) {
+    DoMessageBox(TXT_MULTIPLAYER, DC_NetworkMessage(), MSGBOX_OK);
+    return false;
+  }
+  nw_InitSockets(Gameport);
+  return true;
+}
+
+bool DC_Only_this_console = false;
+
+const char *DC_PlayerName() {
+  static char name[PILOT_STRING_SIZE];
+  Current_pilot.get_name(name);
+  return name;
+}
+
+bool DC_ChangePlayerName() {
+  char name[CALLSIGN_LEN + 1];
+  snprintf(name, sizeof(name), "%s", DC_PlayerName());
+  if (!DoEditDialog("Your multiplayer name", name, CALLSIGN_LEN) || !name[strspn(name, " ")])
+    return false;
+  if (strcmp(name, DC_PlayerName()) == 0)
+    return false;
+  Current_pilot.set_name(name);
+  PltWriteFile(&Current_pilot);
+  return true;
+}
+#endif
 
 int MainMultiplayerMenu() {
 
@@ -408,6 +476,29 @@ int MainMultiplayerMenu() {
 #endif
     }
   }
+#ifdef __DREAMCAST__
+  // There is just one way to connect
+  MultiDLLGameStarting = 0;
+  SetScreenMode(SM_MENU);
+  const int choice = DoMessageBoxAdvanced(TXT_MULTIPLAYER, "Split the screen for two players, or play over the network?", "Split", KEY_S, "Network",
+                                          KEY_N, TXT_CANCEL, KEY_ESC, nullptr);
+  if (choice != 0 && choice != 1)
+    return 0;
+  DC_Only_this_console = choice == 0;
+  if (!DC_Only_this_console && !StartNetwork())
+    return 0;
+  if (!DC_Only_this_console && strcmp(DC_PlayerName(), CONSOLE_PILOT_NAME) == 0)
+    DC_ChangePlayerName();
+  MultiFlushAllIncomingBuffers();
+  if (!LoadMultiDLL("Direct TCP~IP")) {
+    DoMessageBox(TXT_MULTIPLAYER, TXT_MULTINOFILES, MSGBOX_OK, UICOL_WINDOW_TITLE, UICOL_TEXT_NORMAL);
+    return 0;
+  }
+  CallMultiDLL(MT_EVT_LOGIN);
+  if (DC_Only_this_console && MultiDLLGameStarting)
+    SplitJoinSoon();
+  return MultiDLLGameStarting;
+#endif
   // Clear out residual junk
   MultiFlushAllIncomingBuffers();
 
@@ -989,6 +1080,20 @@ void DoMultiAllowed(void) {
   menu_wnd.Destroy();
 }
 
+#ifdef __DREAMCAST__
+// See SettingsFile() in multi_save_setting.cpp
+void MultiDoConfigSave() {
+  if (MultiSaveSettings({}))
+    DoMessageBox(TXT_MULTIPLAYER, "The settings have been saved. New games will start with them.", MSGBOX_OK);
+  else
+    DoMessageBox(TXT_ERROR, "The settings can't be saved. Is there a memory card with some room?", MSGBOX_OK);
+}
+
+void MultiDoConfigLoad() {
+  if (!MultiLoadSettings({}))
+    DoMessageBox(TXT_ERROR, "There are no saved settings.", MSGBOX_OK);
+}
+#else
 void MultiDoConfigSave() {
   std::filesystem::path file = cf_GetWritableBaseDirectory() / "custom" / "settings";
   if (DoPathFileDialog(true, file, TXT_MULTISAVESET, {"*.mps"}, 0)) {
@@ -1002,6 +1107,7 @@ void MultiDoConfigLoad() {
   if (DoPathFileDialog(false, file, TXT_MULTILOADSET, {"*.mps"}, PFDF_FILEMUSTEXIST))
     MultiLoadSettings(file);
 }
+#endif
 
 #define CHAR_LEFT_ARROW 24
 #define CHAR_UP_ARROW 25

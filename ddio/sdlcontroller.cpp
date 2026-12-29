@@ -150,10 +150,15 @@ void sdlgameController::set_controller_deadzone(int ctl, float deadzone) {
 
 char Ctltext_AxisBindings[][16] = {"", "X-axis", "Y-axis", "Z-axis", "R-axis", "U-axis", "V-axis"};
 
+#ifdef __DREAMCAST__
+static char Ctltext_BtnBindings[][16] = {"",    "A",   "B",   "X",      "Tap Y",   "C",    "Z",      "D",     "L",
+                                         "R",   "Y+A", "Y+B", "Y+X",    "Y+Left",  "Y+Right", "Y+Up", "Y+Down", "Hold Y"};
+#else
 static char Ctltext_BtnBindings[][16] = {
     "",      "btn1",  "btn2",  "btn3",  "btn4",  "btn5",  "btn6",  "btn7",  "btn8",  "btn9",  "btn10",
     "btn11", "btn12", "btn13", "btn14", "btn15", "btn16", "btn17", "btn18", "btn19", "btn20", "btn21",
     "btn22", "btn23", "btn24", "btn25", "btn26", "btn27", "btn28", "btn29", "btn30", "btn31", "btn32"};
+#endif
 
 char Ctltext_PovBindings[][16] = {"", "pov-U", "pov-R", "pov-D", "pov-L"};
 
@@ -886,8 +891,13 @@ bool sdlgameController::enum_controllers() {
   m_ControlList[num_devs].btnmask = btnmask;
   // normalizer is the "available area" in dots - this is the max we expect ANY mouse to EVER travel in 1.0s
   // if a mouse is faster than (normalizer / frame_time), rot speed will be clamped to 1 rev/sec
-  m_ControlList[num_devs].normalizer[0] = 10000.0f;
-  m_ControlList[num_devs].normalizer[1] = 10000.0f;
+#ifdef __DREAMCAST__
+  constexpr float MOUSE_RANGE = 4000.0f; // the console's mouse is an old one, with fewer dots to the inch
+#else
+  constexpr float MOUSE_RANGE = 10000.0f;
+#endif
+  m_ControlList[num_devs].normalizer[0] = MOUSE_RANGE;
+  m_ControlList[num_devs].normalizer[1] = MOUSE_RANGE;
   m_ControlList[num_devs].normalizer[2] = 100.0f;
   m_ControlList[num_devs].sens[0] = 1.0f;
   m_ControlList[num_devs].sens[1] = 1.0f;

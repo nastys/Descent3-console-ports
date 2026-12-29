@@ -118,6 +118,8 @@ bool ddio_GetBinaryPath(char *exec_path, size_t len) {
     LOG_ERROR.printf("Buffer too small; need size %u", size);
     return false;
   }
+#elif defined(__DREAMCAST__)
+  snprintf(exec_path, len, "/cd/1ST_READ.BIN");
 #elif defined(__LINUX__)
   if (realpath("/proc/self/exe", exec_path) == nullptr) {
    perror("realpath");

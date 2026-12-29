@@ -1,0 +1,91 @@
+DESCENT 3 FOR THE DREAMCAST: CREDITS
+
+An unofficial port. Sega and the owners of Descent have no part in it.
+
+
+THE GAME
+
+Descent 3 was made by Outrage Entertainment. The sun, the logo and the ships
+on the VMU's screen, and the orb of the save icon, are drawn after its art.
+The shield display on the VMU follows the one in Descent, by Parallax
+Software.
+
+The port is based on the open source version by the Descent Developers:
+  https://github.com/DescentDevelopers/Descent3
+The people behind that are listed in the game, under Credits. Its movie player
+is based on that of the D2X Project.
+
+
+IN THE PROGRAM
+
+KallistiOS, the operating system for Dreamcast homebrew that this port runs
+on, by Megan Potter, Lawrence Sebald and many others (listed below). It also
+has the drivers for SD cards, for network adapters (Megan Potter and Lawrence
+Sebald), the modem (Nick Kochakian) and the rumble pack (Megan Potter,
+Lawrence Sebald and Donald Haase), the network protocols (Megan Potter and
+Lawrence Sebald) and dial-up connections (Lawrence Sebald), and the picture on
+the license screen.
+  https://github.com/KallistiOS/KallistiOS
+
+makeip, which makes the start of the disc: Marcus Comstedt, Andrew Kieschnick,
+Jacob Alberty, Hayden Kowalchuk, Andress Barajas and SiZiOUS.
+
+Conversion of sounds to the format of the sound chip: superctr, in the version
+of KallistiOS's wav2adpcm by BERO, Megan Potter, Andress Barajas and Stefanos
+Kornilios Mitsis Poiitidis.
+  https://github.com/superctr/adpcm
+
+Newlib and GCC's libraries    https://sourceware.org/newlib/
+                              https://gcc.gnu.org/
+zlib, by Jean-loup Gailly and Mark Adler
+                              https://zlib.net/
+plog, by Sergey Podobry       https://github.com/SergiusTheBest/plog
+libacm, by Marko Kreen        https://github.com/markokr/libacm
+
+
+FORMATS AND REFERENCES
+
+These helped to write the port or its tools, even where none of their code is
+in it.
+
+mkdcdisc, by Simulant and contributors: how CDI files are laid out, how the
+sessions of a self-starting CD-R are arranged, and the idea to move the game
+to the fast outer part of the disc
+  https://gitlab.com/simulant/mkdcdisc
+
+Scramble, by Marcus Comstedt: how the program on a CD-R is scrambled. The web
+page does the same in JavaScript.
+  http://mc.pp.se/dc/
+
+KallistiOS's source code and documentation: the graphics, sound and storage
+hardware, memory cards, compressed textures and reading discs
+
+Dreamcast Wiki: what CDI files are used for
+  https://dreamcast.wiki/DiscJuggler
+
+LZ4, by Yann Collet: the model for the simple compression of some files
+  https://lz4.org/
+
+SDL: the port has a small replacement with the same functions
+  https://libsdl.org/
+
+The PlayStation version of Descent, for its button combinations, as described
+on these pages
+  https://psxdatacenter.com/games/U/D/SLUS-00460.html
+  https://gamesurge.com/playstation/strategy/psx_man/Descent.shtml
+
+
+TOOLS
+
+Flycast, which nearly all testing was done with, including that of networks
+and the rumble pack
+  https://github.com/flyinghead/flycast
+QEMU                          https://www.qemu.org/
+genisoimage, from cdrkit, which makes the file system of the disc images, and
+which the one of the web page was compared with
+Node.js and Playwright, for testing the web page
+Claude Code, by Anthropic, which wrote most of the port's code
+
+The demo, for testing and for the demo's disc, is the one for Linux by Loki
+Software, kept by the Internet Archive and DiscMaster, or Demo 2 for Windows by
+Outrage Entertainment and Interplay, kept by RGB Classic Games and ModDB.

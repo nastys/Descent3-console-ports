@@ -626,7 +626,8 @@ void Osiris_InitModuleLoader(void) {
 //		Generates a checksum of the game's structures, to give to the modules
 //	so they can use to compare to the time when they were compiled, to see
 //	if they are compatible.
-uint32_t Osiris_CreateGameChecksum(void) {
+// The part of the checksum which depends on the structures
+static constexpr uint32_t Osiris_StructureChecksum() {
   uint32_t value = 0xe1e1b0b0;
 
   value += sizeof(object);
@@ -643,7 +644,18 @@ uint32_t Osiris_CreateGameChecksum(void) {
   value += sizeof(tGameCinematic) * 31;
   value += sizeof(tCannedCinematicInfo) * 37;
 
-  value = value << 2;
+  return value << 2;
+}
+
+#ifdef __DREAMCAST__
+// None of the scripts load if CHECKSUM, which they are built with, is wrong. If the compiler complains here, set it in the
+// top level CMakeLists.txt to the first of the numbers.
+constexpr uint32_t NUM_SCRIPT_FUNCTIONS = 126; // see Osiris_CreateModuleInitStruct()
+static_assert(Osiris_StructureChecksum() + NUM_SCRIPT_FUNCTIONS == CHECKSUM);
+#endif
+
+uint32_t Osiris_CreateGameChecksum(void) {
+  uint32_t value = Osiris_StructureChecksum();
 
   int index = 0;
   while (Osiris_module_init.fp[index]) {
@@ -895,6 +907,12 @@ int get_full_path_to_module(const std::filesystem::path &module_name, std::files
 
   // determine real name of script
   std::filesystem::path modfilename = mod_GetRealModuleName(adjusted_name);
+
+#ifdef __DREAMCAST__
+  // The scripts are files on the disc, as unpacking them from a HOG would take memory
+  fullpath = cf_LocatePath(std::filesystem::path("data") / "scripts" / modfilename);
+  return fullpath.empty() ? -2 : -1;
+#endif
 
   int exist = cfexist(modfilename);
   switch (exist) {

@@ -370,6 +370,10 @@ protected:
   void OnMouseBtnUp(int btn);
   virtual void OnKeyDown(int key);
   virtual void OnKeyUp(int key);
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override;
+  UIGadget *EntryPoint() override;
+#endif
 
 private:
   bool m_mono_press;
@@ -442,6 +446,9 @@ protected:
   virtual void OnUserProcess();             // override: behavior when gadget is processed
   virtual void OnAttachToWindow();          // when gadget is added to a window (AddGadget is called)
   virtual void OnDetachFromWindow();        // when gadget is detached from window
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override;
+#endif
 
 private:
   char **m_ItemList; // list of strings.
@@ -505,6 +512,9 @@ protected:
   virtual void OnDestroy();                 // called when destroyed.
   virtual void OnAttachToWindow();          // when gadget is added to a window (AddGadget is called)
   virtual void OnDetachFromWindow();        // when gadget is detached from window
+#ifdef __DREAMCAST__
+  bool UsesArrow(int key) override { return key == KEY_LEFT || key == KEY_RIGHT; }
+#endif
 
 private:
   char **m_ItemList; // list of strings.
@@ -597,6 +607,16 @@ public:
 protected:
   virtual void OnDraw();    // overridable draws the window background before gadgets
   virtual void OnDestroy(); // overridable: called in Destroy
+#ifdef __DREAMCAST__
+  // The button of the page which is open. Escape goes back there from the page.
+  UIGadget *BackTarget() override { return m_cursheetidx != -1 && m_cursheet ? OpenButton() : nullptr; }
+
+public:
+  UIGadget *OpenButton() { return m_cursheetidx != -1 ? &m_sheetbtn[m_cursheetidx] : nullptr; }
+  bool IsHorizontal() const { return m_align == NEWUI_ALIGN_HORIZ; }
+
+protected:
+#endif
 
   UIBitmapItem *m_bkg; // background
 

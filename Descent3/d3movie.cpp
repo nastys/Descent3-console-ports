@@ -31,6 +31,18 @@
 #include "mem.h"
 #include "mvelib.h"
 #include "renderer.h"
+#ifdef __DREAMCAST__
+#include "../dreamcast/hog_io.h"
+
+#include <dc/maple.h>
+#include <dc/maple/controller.h>
+
+// In HardwarePVR.cpp
+bool rend_LoadMovieFrame(const uint8_t *pixels, const uint16_t *palette, int w, int h);
+void rend_DrawMovieFrame(int x, int y, int w, int h);
+void rend_FreeMovieFrames();
+extern int g_framesSkipped; // in mveplay.cpp
+#endif
 
 namespace {
 MovieFrameCallback_fp Movie_callback = nullptr;
@@ -39,6 +51,16 @@ int Movie_bm_handle = -1;
 uint32_t Movie_current_framenum = 0;
 bool Movie_looping = false;
 } // namespace
+
+#ifndef NO_MOVIES
+static FILE *OpenMovieFile(const char *path) {
+#ifdef __DREAMCAST__
+  return DC_OpenFile(path);
+#else
+  return fopen(path, "rb");
+#endif
+}
+#endif
 
 static void *CallbackAlloc(uint32_t size);
 static void CallbackFree(void *p);
@@ -62,6 +84,27 @@ int mve_Init() {
 #endif
 }
 
+#ifndef NO_MOVIES
+#ifdef __DREAMCAST__
+static void CloseMovieFile(DC_ReadAhead *file) { DC_CloseReadAhead(file); }
+
+// Whether any button which could mean "go on" has just been pressed
+static bool SkipButtonPressed() {
+  static bool was_down = false;
+  bool down = false;
+  for (int i = 0; maple_device_t *pad = maple_enum_type(i, MAPLE_FUNC_CONTROLLER); i++) {
+    const auto *state = static_cast<const cont_state_t *>(maple_dev_status(pad));
+    down |= state && (state->buttons & (CONT_START | CONT_A | CONT_B | CONT_X));
+  }
+  const bool pressed = down && !was_down;
+  was_down = down;
+  return pressed;
+}
+#else
+static void CloseMovieFile(FILE *file) { fclose(file); }
+#endif
+#endif
+
 // callback called per frame of playback of movies.
 void mve_SetCallback(MovieFrameCallback_fp callBack) {
 #ifndef NO_MOVIES
@@ -82,7 +125,12 @@ int mve_PlayMovie(const std::filesystem::path &pMovieName, oeApplication *pApp) 
     return MVELIB_FILE_ERROR;
   }
   // open movie file.
-  FILE *hFile = fopen(PATH_TO_CSTR(real_name), "rb");
+#ifdef __DREAMCAST__
+  DC_ReadAhead *hFile = DC_OpenReadAhead(PATH_TO_CSTR(real_name));
+  g_framesSkipped = 0;
+#else
+  FILE *hFile = OpenMovieFile(PATH_TO_CSTR(real_name));
+#endif
   if (hFile == nullptr) {
     LOG_ERROR << "MOVIE: Unable to open " << pMovieName;
     return MVELIB_FILE_ERROR;
@@ -91,25 +139,34 @@ int mve_PlayMovie(const std::filesystem::path &pMovieName, oeApplication *pApp) 
   // setup
   MVE_sfCallbacks(CallbackShowFrame);
   MVE_memCallbacks(CallbackAlloc, CallbackFree);
+  #ifdef __DREAMCAST__
+  MVE_ioCallbacks([](void *stream, void *buffer, uint32_t count) -> uint32_t {
+    return DC_ReadAheadRead(static_cast<DC_ReadAhead *>(stream), buffer, count);
+  });
+#else
   MVE_ioCallbacks(CallbackFileRead);
+#endif
   MVE_palCallbacks(CallbackSetPalette);
   InitializePalette();
   Movie_bm_handle = -1;
 
   if (!mve_InitSound()) {
     LOG_ERROR << "Failed to initialize sound";
-    fclose(hFile);
+    CloseMovieFile(hFile);
     return MVELIB_INIT_ERROR;
   }
 
   MVESTREAM *mve = MVE_rmPrepMovie(hFile, -1, -1, 0);
   if (mve == nullptr) {
     LOG_ERROR.printf("Failed to prepMovie %s", PATH_TO_CSTR(pMovieName));
-    fclose(hFile);
+    CloseMovieFile(hFile);
     mve_CloseSound();
     return MVELIB_INIT_ERROR;
   }
 
+#ifdef __DREAMCAST__
+  SkipButtonPressed(); // whatever is down already doesn't count
+#endif
   bool aborted = false;
   Movie_current_framenum = 0;
   int result;
@@ -119,6 +176,10 @@ int mve_PlayMovie(const std::filesystem::path &pMovieName, oeApplication *pApp) 
 
     // check for bail
     int key = ddio_KeyInKey();
+#ifdef __DREAMCAST__
+    if (SkipButtonPressed())
+      key = KEY_ESC;
+#endif
     if (key == KEY_ESC) {
       aborted = true;
       break;
@@ -131,8 +192,16 @@ int mve_PlayMovie(const std::filesystem::path &pMovieName, oeApplication *pApp) 
     Movie_bm_handle = -1;
   }
 
+#ifdef __DREAMCAST__
+  rend_FreeMovieFrames();
+  ddio_KeyFlush();
+  ddio_MouseQueueFlush();
+  LOG_INFO.printf("MOVIE: %s: %u frames shown, %d left out", PATH_TO_CSTR(pMovieName), Movie_current_framenum,
+                  g_framesSkipped);
+#endif
+
   // close our file handle
-  fclose(hFile);
+  CloseMovieFile(hFile);
 
   // determine the return code
   int err = MVELIB_NOERROR;
@@ -246,6 +315,19 @@ void BlitToMovieBitmap(uint8_t *buf, uint32_t bufw, uint32_t bufh, uint32_t hico
 
 void CallbackShowFrame(uint8_t *buf, uint32_t bufw, uint32_t bufh, uint32_t sx, uint32_t sy,
                        uint32_t w, uint32_t h, uint32_t dstx, uint32_t dsty, uint32_t hicolor) {
+#ifdef __DREAMCAST__
+  const bool loaded = rend_LoadMovieFrame(buf, hicolor ? nullptr : CurrentPalette, bufw, bufh);
+  StartFrame(0, 0, 640, 480, false);
+  rend_ClearScreen(GR_BLACK);
+  if (loaded)
+    rend_DrawMovieFrame(dstx, dsty, bufw, bufh);
+  // The number of the frame is how the subtitles know the time, so count those left out
+  if (Movie_callback != nullptr)
+    Movie_callback(dstx, dsty, Movie_current_framenum + g_framesSkipped);
+  ++Movie_current_framenum;
+  EndFrame();
+  rend_Flip();
+#else
   // prepare our bitmap
   int texW, texH;
   BlitToMovieBitmap(buf, bufw, bufh, hicolor, true, texW, texH);
@@ -280,6 +362,7 @@ void CallbackShowFrame(uint8_t *buf, uint32_t bufw, uint32_t bufh, uint32_t sx, 
   EndFrame();
 
   rend_Flip();
+#endif
 }
 
 // This callback is same as CallbackShowFrame() but don't flip renderer at end, so there no flickering
@@ -324,7 +407,7 @@ intptr_t mve_SequenceStart(const char *mvename, void *fhandle, oeApplication *ap
 #ifndef NO_MOVIES
   // first, find that movie..
   std::filesystem::path real_name = cf_LocatePath(std::filesystem::path("movies") / mvename);
-  fhandle = fopen(PATH_TO_CSTR(real_name), "rb");
+  fhandle = OpenMovieFile(PATH_TO_CSTR(real_name));
 
   if (fhandle == nullptr) {
     LOG_WARNING.printf("MOVIE: Unable to open %s", PATH_TO_CSTR(real_name));

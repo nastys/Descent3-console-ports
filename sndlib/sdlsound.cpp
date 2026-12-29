@@ -39,7 +39,12 @@
 #define SOUNDLIB_DEFAULT_SAMPLES 1024
 
 // ===============================
+#ifdef __DREAMCAST__
+#include "aica_mixer.h"
+#define MAX_SOUNDS_PLAYING_AT_ONCE AICA_SOUND_CHANNELS
+#else
 #define MAX_SOUNDS_PLAYING_AT_ONCE 256
+#endif
 static sound_buffer_info sound_cache[MAX_SOUNDS_PLAYING_AT_ONCE];
 static int sound_buffer_size = MAX_SOUNDS_PLAYING_AT_ONCE;
 
@@ -102,6 +107,13 @@ int lnxsound::InitSoundLib(char mixer_type, oeApplication *sos, uint8_t max_soun
     strcpy(m_error_text, SDL_GetError());
     return false;
   }
+
+#ifdef __DREAMCAST__
+  if (!aica_Init(this)) {
+    strcpy(m_error_text, "Not enough sound channels");
+    return false;
+  }
+#endif
 
   LOG_INFO << "Sound: Hardware configured. Kicking off stream thread...";
   SDL_ResumeAudioDevice(sound_device);
@@ -293,6 +305,11 @@ int lnxsound::PlaySound2d(play_information *play_info, int sound_index, float f_
     LOG_DEBUG.printf("Tried to play %d sound, it DNE.", sound_index);
     return -1;
   }
+#ifdef __DREAMCAST__
+  // It may have been removed to make room for others
+  if (!CheckAndForceSoundDataAlloc(sound_index))
+    return -1;
+#endif
 #ifdef _DEBUG
   sound_slot = FindFreeSoundSlot(sound_index, f_volume, play_info->priority);
 #else
@@ -308,6 +325,7 @@ int lnxsound::PlaySound2d(play_information *play_info, int sound_index, float f_
   sb->m_unique_id = MakeUniqueId(sound_slot);
   sb->m_buffer_type = SBT_2D;
   sb->m_sound_index = sound_index;
+  sb->m_volume = f_volume; // for priorities
   sb->m_status = SSF_UNUSED;
 
   ASSERT(sb->m_unique_id != -1);
@@ -604,7 +622,7 @@ bool lnxsound::CheckAndForceSoundDataAlloc(int sound_index) {
   }
 
   // Check if the sample data is already loaded
-  if (SoundFiles[sound_file_index].sample_16bit != nullptr || SoundFiles[sound_file_index].sample_8bit != nullptr)
+  if (SoundFiles[sound_file_index].has_data())
     return true;
 
   // If not, get the sound data

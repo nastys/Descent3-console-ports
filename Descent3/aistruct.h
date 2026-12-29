@@ -769,7 +769,12 @@ struct ai_frame {
   char current_wb_firing;
   char last_special_wb_firing;
 
+#ifdef __DREAMCAST__
+  // Not in here because every robot's ai_frame is used in every frame, but the goals only while it is awake
+  goal *goals;
+#else
   goal goals[MAX_GOALS];
+#endif
 
   // Standard memory
   int target_handle;
@@ -849,6 +854,11 @@ struct ai_frame {
   matrix saved_orient;
 
 };
+
+// These create, clear and delete an ai_frame, including its goals
+ai_frame *AIAllocFrame();
+void AIClearFrame(ai_frame *ai);
+void AIFreeFrame(ai_frame *ai);
 
 // Etern'ed functions that depend of aistruct stuff
 

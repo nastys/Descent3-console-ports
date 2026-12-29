@@ -253,6 +253,7 @@
  *
  */
 
+#include "split_screen.h"
 #include "chrono_timer.h"
 #include "log.h"
 #include "multi.h"
@@ -841,6 +842,9 @@ extern int Multi_packet_tracking[];
 // Server and Client
 void MultiCloseGame() {
   LOG_DEBUG << "Multi close game!";
+#ifdef __DREAMCAST__
+  SplitEndGame();
+#endif
 
   if (!(Game_mode & GM_NETWORK)) {
     LOG_DEBUG << "Not network game!";

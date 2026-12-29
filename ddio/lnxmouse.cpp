@@ -143,6 +143,12 @@ int ddio_MouseGetCaps(int *buttons, int *axes) {
 void ddio_MouseClose() { DDIO_mouse_init = false; }
 
 void ddio_MouseSetLimits(int left, int top, int right, int bottom, int zmin, int zmax) {
+#ifdef __DREAMCAST__
+  // The menus have finer coordinates than the rest, so the pointer would be in the corner. Limits only change along with the
+  // screen mode, and there the original puts it in the middle.
+  DDIO_mouse_state.x = (left + right) / 2;
+  DDIO_mouse_state.y = (top + bottom) / 2;
+#endif
   DDIO_mouse_state.l = left;
   DDIO_mouse_state.t = top;
   DDIO_mouse_state.r = right;
@@ -390,8 +396,14 @@ void sdlMouseMotionEvent(SDL_Event const *event) {
   } else {
     DDIO_mouse_state.dx += event->motion.xrel;
     DDIO_mouse_state.dy += event->motion.yrel;
+#ifdef __DREAMCAST__
+    // Motion is in pixels, but menus use finer coordinates than TelCom does
+    DDIO_mouse_state.x += event->motion.xrel * (DDIO_mouse_state.r - DDIO_mouse_state.l) / 640.0f;
+    DDIO_mouse_state.y += event->motion.yrel * (DDIO_mouse_state.b - DDIO_mouse_state.t) / 480.0f;
+#else
     DDIO_mouse_state.x += DDIO_mouse_state.dx;
     DDIO_mouse_state.y += DDIO_mouse_state.dy;
+#endif
   }
 
   if (DDIO_mouse_state.x < DDIO_mouse_state.l)

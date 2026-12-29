@@ -205,6 +205,11 @@ float UIFrameTime = 0.0f;
 bool ui_MousePoll(bool buttons);
 bool ui_KeyPoll();
 void ui_UpdateWindows();
+#ifdef __DREAMCAST__
+bool DC_MouseInUse();
+// Whether what is pressed goes to a window
+bool ui_HasInput(const UIWindow *wnd) { return UIWindowTail && UIWindowTail->wnd == wnd; }
+#endif
 //////////////////////////////////////////////////////////////////////////////
 //	FUNCTIONS
 //	call this function to initialize the UI system. pass a surface where all UI will occur
@@ -469,7 +474,11 @@ void ui_DoCursor() {
 
   // This function needs to get called do if there are no windows, stuff gets drawn using
   // the ui_StartDraw and ui_EndDraw
+#ifdef __DREAMCAST__
+  if (UI_cursor_show && UI_cursor_bm > -1 && DC_MouseInUse()) {
+#else
   if (UI_cursor_show && UI_cursor_bm > -1) {
+#endif
     ui_MousePoll(false); // DAJ
 
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;

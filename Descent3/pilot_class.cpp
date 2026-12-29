@@ -135,6 +135,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef __DREAMCAST__
+#include "memory_card.h"
+#endif
 #include "pilot_class.h"
 #include "ddio.h"
 #include "hud.h"
@@ -445,6 +448,10 @@ int pilot::flush(bool new_file) {
     }
     return PLTW_UNKNOWN_FATAL;
   }
+
+#ifdef __DREAMCAST__
+  DC_SaveFile(real_filename);
+#endif
 
   write_pending = false;
 

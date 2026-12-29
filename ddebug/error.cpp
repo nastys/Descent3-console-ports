@@ -71,6 +71,10 @@
 
 #include "debug.h"
 #include "pserror.h"
+#ifdef __DREAMCAST__
+#include "../dreamcast/hog_io.h"
+#include "../dreamcast/virtual_memory.h"
+#endif
 
 #define MAX_MSG_LEN 2000
 
@@ -152,6 +156,15 @@ void Error(const char *fmt, ...) {
   // Clear the message, since we don't need to see it again when we exit
   Exit_message[0] = 0;
 
+#elif defined(__DREAMCAST__)
+  // exit() would call functions of level scripts that are no longer in memory, before the one that shows the message
+  const VM_Stats memory = VM_GetStats();
+  char details[128];
+  snprintf(details, sizeof(details), "Disc errors %d, given up %d, code %d\nMemory %u KB, room for %u uncompressed", DC_Disc_errors.count,
+           DC_Disc_errors.lost, DC_Disc_errors.last_errno, static_cast<unsigned>(memory.allocated),
+           static_cast<unsigned>(memory.pool));
+  Debug_ErrorBox(OSMBOX_OK, Exit_message, "Descent 3 has stopped", details);
+  DC_Restart();
 #else
   if (!Error_initialized)
     error_Spew();

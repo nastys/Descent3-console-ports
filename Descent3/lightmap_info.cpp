@@ -19,6 +19,7 @@
 // Lightmap info
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "lightmap_info.h"
 #include "lightmap.h"
@@ -30,11 +31,31 @@
 #include "dedicated_server.h"
 
 int Num_of_lightmap_info = 0;
+#ifdef __DREAMCAST__
+paged_array<lightmap_info, 65534, 8> LightmapInfo;
+uint16_t Lmi_lightmaps[MAX_LIGHTMAP_INFOS] VM_BSS;
+#else
 lightmap_info *LightmapInfo = nullptr;
+#endif
 
+#ifdef __DREAMCAST__
+// Those that have been used and freed again. All from Next_lmi on have never been used. A list of every free one would
+// take up 128 KB.
+static std::vector<uint16_t> Freed_lmis;
+static int Next_lmi = 0;
+#else
 static uint16_t *Free_lmi_list = nullptr;
+#endif
+
+void SetLightmapOf(int handle, uint16_t lm_handle) {
+  LightmapInfo[handle].lm_handle = lm_handle;
+#ifdef __DREAMCAST__
+  Lmi_lightmaps[handle] = lm_handle;
+#endif
+}
 
 void CloseLightmapInfos() {
+#ifndef __DREAMCAST__
   if (LightmapInfo)
     mem_free(LightmapInfo);
 
@@ -43,6 +64,7 @@ void CloseLightmapInfos() {
 
   LightmapInfo = nullptr;
   Free_lmi_list = nullptr;
+#endif
 }
 
 // Sets all the lightmaps to unused
@@ -53,6 +75,7 @@ void InitLightmapInfo(int nummaps) {
     return;
 
   if (nummaps == 0) {
+#ifndef __DREAMCAST__
     LightmapInfo = mem_rmalloc<lightmap_info>(MAX_LIGHTMAP_INFOS);
     ASSERT(LightmapInfo);
     Free_lmi_list = mem_rmalloc<uint16_t>(MAX_LIGHTMAP_INFOS);
@@ -62,6 +85,7 @@ void InitLightmapInfo(int nummaps) {
       LightmapInfo[i].used = 0;
       Free_lmi_list[i] = i;
     }
+#endif
   }
   /* //DAJ this did not work! the lm_FreeLightmap() is refcount-- not a free()
                   else {
@@ -93,7 +117,20 @@ int AllocLightmapInfo(int w, int h, int type, bool alloc_lightmap) {
   if (Num_of_lightmap_info > MAX_LIGHTMAP_INFOS)
     Int3(); // Get Jason, ran out of lightmaps!
 
+#ifdef __DREAMCAST__
+  if (!Freed_lmis.empty()) {
+    n = Freed_lmis.back();
+    Freed_lmis.pop_back();
+  } else {
+    if (Next_lmi == MAX_LIGHTMAP_INFOS)
+      Error("This level has too many lightmaps");
+    n = Next_lmi++;
+    LightmapInfo.Reserve(n);
+  }
+  Num_of_lightmap_info++;
+#else
   n = Free_lmi_list[Num_of_lightmap_info++];
+#endif
   ASSERT(LightmapInfo[n].used == 0);
 
   ASSERT(n >= 0 && n < MAX_LIGHTMAP_INFOS);
@@ -120,7 +157,7 @@ int AllocLightmapInfo(int w, int h, int type, bool alloc_lightmap) {
   ASSERT(w >= 2 && h >= 2);
 
   if (alloc_lightmap) {
-    LightmapInfo[n].lm_handle = lm_AllocLightmap(w, h);
+    SetLightmapOf(n, lm_AllocLightmap(w, h));
     ASSERT(LightmapInfo[n].lm_handle != BAD_LM_INDEX); // Make sure we have a valid lightmap
 
     uint16_t *dest_data = lm_data(LightmapInfo[n].lm_handle);
@@ -133,7 +170,9 @@ int AllocLightmapInfo(int w, int h, int type, bool alloc_lightmap) {
   LightmapInfo[n].used = 1;
   LightmapInfo[n].type = type;
   LightmapInfo[n].dynamic = BAD_LM_INDEX;
+#ifndef __DREAMCAST__
   LightmapInfo[n].spec_map = -1;
+#endif
   LightmapInfo[n].width = w;
   LightmapInfo[n].height = h;
   LightmapInfo[n].x1 = 0;
@@ -151,8 +190,10 @@ void FreeLightmapInfo(int handle) {
 
   // when we free up our rooms, which frees up lightmaps, the lightmap array
   // may already be freed
+#ifndef __DREAMCAST__
   if (!LightmapInfo)
     return;
+#endif
 
   if (LightmapInfo[handle].used < 1)
     return;
@@ -164,7 +205,16 @@ void FreeLightmapInfo(int handle) {
       rend_FreePreUploadedTexture(LightmapInfo[handle].lm_handle, MAP_TYPE_LIGHTMAP);
     lm_FreeLightmap(LightmapInfo[handle].lm_handle);
 
+#ifdef __DREAMCAST__
+    if (--Num_of_lightmap_info == 0) {
+      Freed_lmis = {};
+      Next_lmi = 0;
+    } else {
+      Freed_lmis.push_back(handle);
+    }
+#else
     Free_lmi_list[--Num_of_lightmap_info] = handle;
+#endif
   }
 }
 

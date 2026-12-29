@@ -147,6 +147,7 @@
  */
 
 #include "TelComAutoMap.h"
+#include <algorithm>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -265,11 +266,21 @@ void TCAMCenterOnPlayer() {
 //  return false if you should exit out of TelCom completly
 //  mmonitor = main monitor class
 //  lmonitor = local monitor class (the monitor at the top of the screen)
+#ifdef __DREAMCAST__
+extern bool DC_ControllerIsForMap; // A, X and Y are F1, F2 and Tab while it is, and the rest of it flies
+#endif
+
 bool TelComAutoMap(tTelComInfo *tcs) {
   bool done = false;
 
   if (!AM_rotated_points) {
-    AM_rotated_points = mem_rmalloc<g3Point>(MAX_VERTS_PER_ROOM);
+    // Room for the largest one there is, as the limit is much higher
+    int num_verts = 1;
+    for (int i = 0; i <= Highest_room_index; i++) {
+      if (Rooms[i].used)
+        num_verts = std::max(num_verts, Rooms[i].num_verts);
+    }
+    AM_rotated_points = mem_rmalloc<g3Point>(num_verts);
   }
   AM_tcs = tcs;
   AM_current_marker = -1;
@@ -288,6 +299,11 @@ bool TelComAutoMap(tTelComInfo *tcs) {
   TelComEnableSystemKey(TCSYS_ENTER, true);    // processing other keys is a waste of cpu
   TelComEnableSystemKey(TCSYS_PRINTSCRN, true);
 
+#ifdef __DREAMCAST__
+  TelCom_ClearCustomKeyEvents();
+  TelCom_AddCustomKeyEvent(KEY_TAB, 0x21);
+  DC_ControllerIsForMap = true;
+#endif
   // Classify faces
   ClassifyAMFaces();
 
@@ -353,6 +369,14 @@ bool TelComAutoMap(tTelComInfo *tcs) {
 
     // Process all waiting events for the TelCom	(we may only want to handle this once a frame!)
     TelComHandleAllEvents(tcs);
+#ifdef __DREAMCAST__
+    // Y goes to the next marker, and to none after the last one
+    tTCEvent evt;
+    while (TelCom_PopSystemEvent(&evt)) {
+      if (evt.id == 0x21 && ++AM_current_marker >= Players[Player_num].num_markers)
+        AM_current_marker = -1;
+    }
+#endif
 
     TelcomRenderScreen();
     Descent->defer();
@@ -373,6 +397,10 @@ bool TelComAutoMap(tTelComInfo *tcs) {
   }
 
   SuspendControls();
+#ifdef __DREAMCAST__
+  DC_ControllerIsForMap = false;
+  TelCom_ClearCustomKeyEvents();
+#endif
 
   DestroyAllScreens();
   TelcomRenderSetScreen(DUMMY_SCREEN);
@@ -508,7 +536,6 @@ void TCAMRenderRoom(int roomnum) {
     // Color this face from the lightmaps
     if (!black_face && !wacky_face && (fp->flags & FF_LIGHTMAP)) {
       int lm_handle = LightmapInfo[fp->lmi_handle].lm_handle;
-      uint16_t *data = (uint16_t *)lm_data(lm_handle);
       int w = lm_w(lm_handle);
       int h = lm_h(lm_handle);
 
@@ -523,7 +550,7 @@ void TCAMRenderRoom(int roomnum) {
         int int_u = u;
         int int_v = v;
 
-        uint16_t texel = data[int_v * w + int_u];
+        uint16_t texel = lm_texel(lm_handle, int_u, int_v);
 
         int r = (texel >> 10) & 0x1f;
         int g = (texel >> 5) & 0x1f;
@@ -759,9 +786,20 @@ void TCAMDrawMenu() {
   grtext_SetAlpha(250);
   grtext_SetColor(GR_RGB(255, 255, 255));
 
+#ifdef __DREAMCAST__
+  snprintf(str, sizeof(str), "A: %s the terrain", AM_terrain ? "hide" : "show");
+#else
   snprintf(str, sizeof(str), TXT_TCAM_TERRAIN, AM_terrain ? TXT_STRING_OFF : TXT_STRING_ON);
+#endif
   grtext_CenteredPrintf(0, AM_tcs->Monitor_coords[MONITOR_MAIN].bottom - (fontheight * 3) + (fontheight / 2), str);
+#ifdef __DREAMCAST__
+  // Under it is what the buttons do, which the original only has for a keyboard
+  grtext_CenteredPrintf(0, AM_tcs->Monitor_coords[MONITOR_MAIN].bottom - (fontheight * 2) + (fontheight / 2),
+                        "X: to the ship   Y: next marker   B: back");
+  str[0] = 0;
+#else
   snprintf(str, sizeof(str), "%s", TXT_TCAM_INSTRUCTIONS);
+#endif
   grtext_CenteredPrintf(0, AM_tcs->Monitor_coords[MONITOR_MAIN].bottom - (fontheight * 2) + (fontheight / 2), str);
 
   // Use HUD font for part that overlays the 3D

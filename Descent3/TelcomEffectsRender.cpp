@@ -526,16 +526,20 @@ void RenderBmpScanline(tceffect *tce, float frametime, int xoff, int yoff, bool 
   float k;
   if (dbm_handle == BAD_BITMAP_HANDLE)
     goto done_scanline;
-  bm_ClearBitmap(dbm_handle);
-
   x = 0;
   y = 0;
   done = false;
 
   k = tce->age / tce->speed;
 
-  if (k > 1.2)
+  if (k > 1.2) {
+#ifdef __DREAMCAST__
+    // The animation is over
+    bm_FreeBitmap(dbm_handle);
+    tce->bmpinfo.temp_bmhandle = BAD_BITMAP_HANDLE;
+#endif
     goto done_scanline;
+  }
   if (k > 1.0) {
     k = 1.0;
     done = 1;
@@ -543,6 +547,11 @@ void RenderBmpScanline(tceffect *tce, float frametime, int xoff, int yoff, bool 
   if (tce->flags == TC_BMPF_OUT) {
     k = 1.0 - k;
   }
+#ifdef __DREAMCAST__
+  if (!bm_data(dbm_handle, 0)) // out of memory
+    goto done_scanline;
+#endif
+  bm_ClearBitmap(dbm_handle);
   src = bm_data(sbm_handle, 0);
   dest = bm_data(dbm_handle, 0);
   rowsize = bm_w(sbm_handle, 0);

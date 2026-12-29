@@ -629,6 +629,9 @@ int rend_SupportsBumpmapping();
 
 // Gets a bumpmap ready for drawing, or turns off bumpmapping
 void rend_SetBumpmapReadyState(int state, int map);
+#ifdef __DREAMCAST__
+int rend_PackBumpLight(float strength, float direction); // for the map above
+#endif
 
 // Clears the zbuffer
 void rend_ClearZBuffer();

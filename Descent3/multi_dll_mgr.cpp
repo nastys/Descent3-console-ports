@@ -394,7 +394,7 @@ static void DLLMemFree(void *memblock) { mem_free(memblock); }
 void GetMultiAPI(multi_api *api) {
   // make the compiler happy
   bool (*fp_PlayerIsShipAllowed)(int, int) = PlayerIsShipAllowed;
-  api->objs = (int *)Objects;
+  api->objs = (int *)&Objects;
   api->rooms = (int *)Rooms;
   api->terrain = (int *)Terrain_seg;
   api->players = (int *)Players;

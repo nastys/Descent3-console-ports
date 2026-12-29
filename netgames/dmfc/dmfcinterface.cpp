@@ -1832,7 +1832,7 @@ room DLLFUNCCALLPTR IDMFC_GetRooms(IDMFC *instance) {
   return instance->GetRooms();
 }
 
-object DLLFUNCCALLPTR IDMFC_GetObjects(IDMFC *instance) {
+object_table DLLFUNCCALL IDMFC_GetObjects(IDMFC *instance) {
   assert(instance != nullptr);
   return instance->GetObjects();
 }
@@ -1867,12 +1867,12 @@ weapon DLLFUNCCALLPTR IDMFC_GetWeapons(IDMFC *instance) {
   return instance->GetWeapons();
 }
 
-texture DLLFUNCCALLPTR IDMFC_GetGameTextures(IDMFC *instance) {
+texture_table DLLFUNCCALL IDMFC_GetGameTextures(IDMFC *instance) {
   assert(instance != nullptr);
   return instance->GetGameTextures();
 }
 
-poly_model DLLFUNCCALLPTR IDMFC_GetGamePolyModels(IDMFC *instance) {
+poly_model_table DLLFUNCCALL IDMFC_GetGamePolyModels(IDMFC *instance) {
   assert(instance != nullptr);
   return instance->GetGamePolyModels();
 }

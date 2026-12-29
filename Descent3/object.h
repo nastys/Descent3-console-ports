@@ -632,6 +632,7 @@
 
 #include "object_external_struct.h"
 #include "object_external.h"
+#include "paged_array.h"
 
 /*
  *		CONSTANTS
@@ -686,7 +687,13 @@ extern char *Object_type_names[MAX_OBJECT_TYPES];
  *		VARIABLES
  */
 
+#ifdef __DREAMCAST__
+extern paged_array<object, MAX_OBJECTS, 4, InitUnusedObject> Objects;
+#else
 extern object Objects[];
+#endif
+// Must be called before giving an unused object number to an object other than with ObjCreate()
+void ObjReserve(int objnum);
 extern int Highest_object_index; // highest objnum
 
 extern object *Player_object; // the object that is the player
@@ -808,6 +815,36 @@ extern uint8_t Object_position_head;
 extern int16_t Object_map_position_history[MAX_OBJECTS];
 extern float Last_position_history_update[MAX_POSITION_HISTORY]; // last gametime the positions were updated
 void ObjInitPositionHistory(object *obj);
+#ifdef __DREAMCAST__
+// Processes an object in the next frame, if it is asleep. See ObjMaySleep().
+void ObjWake(const object *obj);
+// To be called when an object's name has been set
+void ObjNameChanged(const object *obj);
+// The number of the first object with that name, and with that type unless it is -1, or -1 if there is none
+int ObjFindName(const char *name, int type = -1);
+// Whether an object is asleep and farther than that from a position. This doesn't use the memory of the object itself.
+bool ObjSleepsFartherThan(int objnum, const vector &pos, float dist);
+
+// What collision tests need of all objects near something, so that those don't have to be in real memory if they turn out
+// not to be near enough. It is set whenever the objects' own copies are.
+struct object_summary {
+  float min[3], max[3]; // the bounding box
+  int16_t next;
+};
+extern object_summary Object_summaries[MAX_OBJECTS];
+void ObjUpdateSummary(int objnum);
+void ObjUpdateAllSummaries();
+
+inline int ObjNext(int objnum) { return Object_summaries[objnum].next; }
+inline bool ObjBoxOverlaps(int objnum, const vector &min, const vector &max) {
+  const object_summary &s = Object_summaries[objnum];
+  return s.max[0] >= min.x() && max.x() >= s.min[0] && s.max[1] >= min.y() && max.y() >= s.min[1] &&
+         s.max[2] >= min.z() && max.z() >= s.min[2];
+}
+#else
+inline int ObjNext(int objnum) { return Objects[objnum].next; }
+inline bool ObjBoxOverlaps(int, const vector &, const vector &) { return true; } // the object itself tells
+#endif
 void ObjFreePositionHistory(object *obj);
 void ObjResetPositionHistory(void);
 void ObjReInitPositionHistory(void);

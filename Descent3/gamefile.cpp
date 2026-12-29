@@ -26,7 +26,11 @@
 #include "game.h"
 #include "gamefile.h"
 
+#ifdef __DREAMCAST__
+paged_array<gamefile, MAX_GAMEFILES> Gamefiles;
+#else
 gamefile Gamefiles[MAX_GAMEFILES];
+#endif
 int Num_gamefiles = 0;
 
 // Sets all gamefiles to unused
@@ -42,6 +46,9 @@ void InitGamefiles() {
 int AllocGamefile() {
   for (int i = 0; i < MAX_GAMEFILES; i++) {
     if (Gamefiles[i].used == 0) {
+#ifdef __DREAMCAST__
+      Gamefiles.Reserve(i);
+#endif
       memset(&Gamefiles[i], 0, sizeof(gamefile));
       Gamefiles[i].used = 1;
       Num_gamefiles++;
@@ -112,7 +119,7 @@ int FindGamefileName(const char *name) {
   ASSERT(name != nullptr);
 
   for (i = 0; i < MAX_GAMEFILES; i++)
-    if (Gamefiles[i].used && !stricmp(name, Gamefiles[i].name))
+    if (Gamefiles[i].used && SameName(name, Gamefiles[i].name))
       return i;
 
   return -1;

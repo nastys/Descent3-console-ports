@@ -18,6 +18,7 @@ set(HEADERS
   ObjScript.h
   PilotPicsAPI.h
   SmallViews.h
+  split_screen.h
   TelCom.h
   TelComAutoMap.h
   TelComCargo.h
@@ -254,6 +255,7 @@ set(CPPS
   ship.cpp
   SLEW.cpp
   SmallViews.cpp
+  split_screen.cpp
   soar.cpp
   soar_helpers.cpp
   special_face.cpp
@@ -318,6 +320,16 @@ if(APPLE)
   set_source_files_properties(${D3Icon} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 endif()
 
+if(DREAMCAST)
+  list(REMOVE_ITEM CPPS mission_download.cpp)
+  enable_language(ASM)
+  list(PREPEND CPPS ../dreamcast/vm_exceptions.S)
+  list(APPEND CPPS ../dreamcast/mission_download_stub.cpp ../dreamcast/read_bytes.cpp ../dreamcast/memory_card.cpp ../dreamcast/libc_wrap.cpp
+    ../dreamcast/vmu_screen.cpp)
+  include_directories(../dreamcast)
+  set(PLATFORM_LIBS dreamcast_platform)
+endif()
+
 file(GLOB_RECURSE INCS "../lib/*.h")
 
 add_executable(Descent3 WIN32 MACOSX_BUNDLE ${D3Icon} ${HEADERS} ${CPPS} ${INCS} ${MANIFEST} ${RC_FILE})
@@ -331,7 +343,7 @@ target_link_libraries(Descent3 PRIVATE
   ddio
   fix
   grtext
-  inetfile
+  $<$<NOT:$<BOOL:${DREAMCAST}>>:inetfile>
   libmve
   libacm
   linux
@@ -355,6 +367,9 @@ target_link_libraries(Descent3 PRIVATE
 target_include_directories(Descent3 PRIVATE ${PROJECT_BINARY_DIR}/lib ${SDL3_INCLUDE_DIRS})
 target_link_options(Descent3 PRIVATE $<$<PLATFORM_ID:Windows>:/DEBUG:FULL>)
 set_target_properties(Descent3 PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/build")
+if(DREAMCAST)
+  add_dependencies(Descent3 get_git_hash HogFull)
+else()
 add_dependencies(Descent3
   get_git_hash
   Direct_TCP_IP_Hog
@@ -371,6 +386,7 @@ add_dependencies(Descent3
   roboanarchy
   tanarchy
 )
+endif()
 
 install(TARGETS Descent3 RUNTIME BUNDLE DESTINATION .)
 if(MSVC)

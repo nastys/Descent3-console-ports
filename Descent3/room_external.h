@@ -99,9 +99,14 @@
 #ifndef _ROOM_EXTERNAL_H_
 #define _ROOM_EXTERNAL_H_
 
+#include <algorithm>
+#include <cmath>
+
 #include "pstypes.h"
 #include "vecmat_external.h"
 #include "bnode.h"
+#include "packed_normal.h"
+#include "packed_texture.h"
 
 #define MAX_FACES_PER_ROOM 3000  // max number of faces per room
 #define MAX_VERTS_PER_ROOM 10000 // max vertices per room
@@ -128,11 +133,147 @@
 // NOTE:  If you add a flag here, please check the function CopyFaceFlags()
 
 // UVLs for room verts
+#ifdef __DREAMCAST__
+// A number from 0 to 1 in 12 bits, starting at bit SHIFT of a word that others share
+template <int SHIFT> struct unit_12bit {
+  uint32_t bits;
+  operator float() const { return ((bits >> SHIFT) & 0xFFF) * (1.0f / 4095.0f); }
+  void operator=(float f) {
+    const uint32_t value = f <= 0 ? 0 : f >= 1 ? 4095 : static_cast<uint32_t>(f * 4095.0f + 0.5f);
+    bits = (bits & ~(0xFFFu << SHIFT)) | value << SHIFT;
+  }
+  void operator=(const unit_12bit &o) { *this = static_cast<float>(o); }
+};
+
+struct top_byte {
+  uint32_t bits;
+  operator uint8_t() const { return bits >> 24; }
+  void operator=(uint8_t v) { bits = (bits & 0xFFFFFF) | static_cast<uint32_t>(v) << 24; }
+  void operator=(const top_byte &o) { *this = static_cast<uint8_t>(o); }
+};
+
+struct roomUVL {
+  union {
+    uint32_t packed_uv;
+    texture_coordinate<0> u; // texture coordinates, to 1/32 of a texel if they are below 8
+    texture_coordinate<15> v;
+  };
+  union {
+    uint32_t packed;
+    unit_12bit<0> u2; // lightmap coordinates, to 1/32 of a texel at worst
+    unit_12bit<12> v2;
+    top_byte alpha; // alpha for this vertex
+  };
+
+  roomUVL &operator=(const roomUVL &o) {
+    packed_uv = o.packed_uv, packed = o.packed;
+    return *this;
+  }
+
+  void SetTexture(float new_u, float new_v) { packed_uv = PackTextureCoordinates(new_u, new_v); }
+};
+
+// The bounding box of a face, rounded outwards. The lowest coordinates are in steps from those of the whole level.
+struct face_extent_range {
+  float lowest[3], step[3], steps_per_unit[3];
+
+  void Set(const vector &min, const vector &max);
+};
+extern face_extent_range Face_extent_range;
+
+class face_min_extent {
+  uint16_t value[3];
+
+  static uint16_t Pack(float f, int axis) {
+    f = (f - Face_extent_range.lowest[axis]) * Face_extent_range.steps_per_unit[axis] - 0.01f;
+    return f < 0 ? 0 : f > 65535 ? 65535 : static_cast<uint16_t>(f);
+  }
+
+public:
+  int Steps(int axis) const { return value[axis]; }
+  float Get(int axis) const { return value[axis] * Face_extent_range.step[axis] + Face_extent_range.lowest[axis]; }
+  float x() const { return Get(0); }
+  float y() const { return Get(1); }
+  float z() const { return Get(2); }
+  void operator=(const vector &v) { value[0] = Pack(v.x(), 0), value[1] = Pack(v.y(), 1), value[2] = Pack(v.z(), 2); }
+  operator vector() const { return vector{x(), y(), z()}; }
+};
+
+// The highest coordinates are the size of the box, with 4 bits of precision. This has to be behind the face_min_extent, and
+// be set after it.
+class face_max_extent {
+  uint8_t size[3];
+
+  static int Unpack(uint8_t packed) {
+    const int exponent = packed >> 4, mantissa = packed & 15;
+    return exponent ? (16 + mantissa) << (exponent - 1) : mantissa;
+  }
+  friend struct face_steps_box;
+  const face_min_extent &Min() const { return reinterpret_cast<const face_min_extent *>(this)[-1]; }
+  uint8_t Pack(float f, int axis) const {
+    const int steps =
+        static_cast<int>((f - Face_extent_range.lowest[axis]) * Face_extent_range.steps_per_unit[axis] + 1.01f) -
+        Min().Steps(axis);
+    int low = 0, high = 255; // the smallest that is large enough
+    while (low < high) {
+      const int middle = (low + high) / 2;
+      if (Unpack(middle) >= steps)
+        high = middle;
+      else
+        low = middle + 1;
+    }
+    return low;
+  }
+
+public:
+  float Get(int axis) const {
+    return (Min().Steps(axis) + Unpack(size[axis])) * Face_extent_range.step[axis] + Face_extent_range.lowest[axis];
+  }
+  float x() const { return Get(0); }
+  float y() const { return Get(1); }
+  float z() const { return Get(2); }
+  void operator=(const vector &v) { size[0] = Pack(v.x(), 0), size[1] = Pack(v.y(), 1), size[2] = Pack(v.z(), 2); }
+  operator vector() const { return vector{x(), y(), z()}; }
+};
+// A box in the steps of the extents, rounded outwards, to rule out most faces without floating point
+struct face_steps_box {
+  int min[3], max[3];
+
+  face_steps_box(const vector &lowest, const vector &highest) {
+    const face_extent_range &r = Face_extent_range;
+    const float low[3] = {lowest.x(), lowest.y(), lowest.z()}, high[3] = {highest.x(), highest.y(), highest.z()};
+    for (int i = 0; i < 3; i++) {
+      min[i] = Steps((low[i] - r.lowest[i]) * r.steps_per_unit[i]) - 2;
+      max[i] = Steps((high[i] - r.lowest[i]) * r.steps_per_unit[i]) + 2;
+    }
+  }
+  static int Steps(float f) { return f < -1e6f ? -1000000 : f > 1e6f ? 1000000 : static_cast<int>(f); }
+  bool Misses(const face_min_extent &a, const face_max_extent &b) const {
+    const int x = a.Steps(0), y = a.Steps(1), z = a.Steps(2);
+    return x > max[0] || y > max[1] || z > max[2] || x + face_max_extent::Unpack(b.size[0]) < min[0] ||
+           y + face_max_extent::Unpack(b.size[1]) < min[1] || z + face_max_extent::Unpack(b.size[2]) < min[2];
+  }
+};
+using face_normal = packed_normal;
+
+// The texture coordinates of a face are in front of its list of vertices, last one first, which saves a pointer
+struct face_uvl_list {
+  int16_t *face_verts;
+  roomUVL &operator[](int i) const { return reinterpret_cast<roomUVL *>(face_verts)[-1 - i]; }
+};
+#else
 struct roomUVL {
   float u, v; // texture coordinates
   float u2, v2;
   uint8_t alpha; // alpha for this vertex
+
+  void SetTexture(float new_u, float new_v) { u = new_u, v = new_v; }
 };
+
+using face_min_extent = vector;
+using face_max_extent = vector;
+using face_normal = vector;
+#endif
 
 // an n-sided polygon used as part of a room or portal
 struct face {
@@ -140,16 +281,28 @@ struct face {
   uint8_t num_verts;  // how many vertices in this face
   int8_t portal_num; // which portal this face is part of, or -1 if none
 
+#ifdef __DREAMCAST__
+  union {
+    int16_t *face_verts;
+    face_uvl_list face_uvls;
+  };
+#else
   int16_t *face_verts;       // index into list of vertices for this face
   roomUVL *face_uvls;      // index into list of uvls for this face
-  vector normal;           // the surface normal of this face
+#endif
+  face_normal normal;      // the surface normal of this face
   int16_t tmap;              // texture numbers for this face
   uint16_t lmi_handle;       // the lightmap info number for this face
   int16_t special_handle;    // the index into the special_faces array
   uint8_t renderframe;       // what frame this face was last rendered (for lighting)
   uint8_t light_multiple;    // what multiple to times by
-  vector min_xyz, max_xyz; // min & max extents of this face (for FVI)
+  face_min_extent min_xyz; // min & max extents of this face (for FVI)
+  face_max_extent max_xyz;
 };
+#ifdef __DREAMCAST__
+static_assert(sizeof(face) == 32); // one line of the cache
+static_assert(offsetof(face, max_xyz) == offsetof(face, min_xyz) + sizeof(face_min_extent)); // see face_max_extent::Min()
+#endif
 
 // Portal flags
 #define PF_RENDER_FACES 1        // render the face(s) in the portal
@@ -169,6 +322,10 @@ struct portal {
   int16_t bnode_index;
   int combine_master; // For rendering combined portals
   vector path_pnt;    // Point used by the path system
+#ifdef __DREAMCAST__
+  face_min_extent min_xyz; // copies of those of the portal's face, see StorePortalExtents()
+  face_max_extent max_xyz;
+#endif
 };
 
 // Room flags
@@ -251,6 +408,10 @@ struct room {
 
   vector path_pnt;      // Point used by the path system
   uint8_t *volume_lights; // Pointer to memory for our volumetric lighting
+#ifdef __DREAMCAST__
+  uint32_t volume_source; // position of volume_lights in the level's file if they are only read when needed, or 0
+  float volume_last_used; // timer_GetTime()
+#endif
   int16_t volume_width;   // The dimensions of our volumetric room
   int16_t volume_height;
   int16_t volume_depth;

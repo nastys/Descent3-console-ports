@@ -160,6 +160,10 @@ int Debug_ErrorBox(int type, const char *topstring, const char *title, const cha
 // displays a message box
 // Returns the same values as the Win32 MessageBox() function
 int Debug_MessageBox(int type, const char *title, const char *str);
+#ifdef __DREAMCAST__
+// Starts the console again. Returning from the program or abort() can't do that, as there is nothing to return to.
+[[noreturn]] void DC_Restart();
+#endif
 
 // these functions deal with debug spew support
 void Debug_ConsolePrintf(int n, const char *format, ...);

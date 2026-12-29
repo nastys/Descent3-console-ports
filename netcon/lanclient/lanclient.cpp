@@ -308,6 +308,9 @@
 #define MULTI_USE_ALL_OPTIONS 1
 
 #include "lanclient.h"
+#ifdef __DREAMCAST__
+#include "../../dreamcast/network.h"
+#endif
 
 using namespace lanclient;
 
@@ -363,7 +366,11 @@ void DLLFUNCCALL DLLMultiCall(int eventnum) {
     break;
   case MT_RETURN_TO_GAME_LIST:
   case MT_EVT_LOGIN:
+#ifdef __DREAMCAST__
+    if (!DLLTCP_active && !DC_Only_this_console) {
+#else
     if (!DLLTCP_active) {
+#endif
       DLLDoMessageBox(TXT_LC_ERROR, TXT_LC_NO_TCPIP, MSGBOX_OK, UICOL_WINDOW_TITLE, UICOL_TEXT_NORMAL);
       *DLLMultiGameStarting = 0;
       break;
@@ -400,10 +407,19 @@ void DLLFUNCCALL DLLMultiInitLogger(plog::Severity severity, plog::IAppender* ap
 
 namespace lanclient {
 #define GET_INFO_ID 50
+#define CHANGE_NAME_ID 51
 // The first multiplayer menu that the user will see...all multiplayer stuff is
 // reached from this menu
 // Returns true if we're starting a multiplayer game
 int MainMultiplayerMenu() {
+#ifdef __DREAMCAST__
+  if (DC_Only_this_console) {
+    // Nobody can be found, or join
+    DLLSetScreenMode(SM_MENU);
+    *DLLGame_is_master_tracker_game = 0;
+    return StartMultiplayerGameMenu() ? 1 : 0;
+  }
+#endif
 
   char selgame[200] = "";
   auto join_LC_text = DLLCreateNewUITextItem(TXT_LC_RETURNMAIN, GR_BLACK); // return_menu
@@ -452,10 +468,33 @@ int MainMultiplayerMenu() {
   auto main_list = DLLListCreate(main_wnd, UID_OK, 10, cury, 600, 170, UIF_CENTER | UILB_NOSORT);
   cury += 200;
   auto join_hs = DLLHotSpotCreate(main_wnd, UID_OK, KEY_ENTER, join_off_text, join_on_text, 100, cury, 130, 15, 0);
-  auto exit_hs = DLLHotSpotCreate(main_wnd, UID_CANCEL, KEY_ESC, exit_off_text, exit_on_text, 400, cury, 70, 15, 0);
+#ifdef __DREAMCAST__
+  constexpr int exit_x = 500; // the name is in between
+#else
+  constexpr int exit_x = 400;
+#endif
+  auto exit_hs = DLLHotSpotCreate(main_wnd, UID_CANCEL, KEY_ESC, exit_off_text, exit_on_text, exit_x, cury, 70, 15, 0);
   char szdip[30] = "";
   int diplen = 29;
   DLLDatabaseRead("DirectIP", szdip, &diplen);
+#ifdef __DREAMCAST__
+  // Most of the address of another player's console or PC at home
+  if (!szdip[0]) {
+    snprintf(szdip, sizeof(szdip), "%s", DC_NetworkAddress());
+    if (char *dot = strrchr(szdip, '.'))
+      dot[1] = '\0';
+  }
+  char own_address[80];
+  snprintf(own_address, sizeof(own_address), "The address of this console is %s", DC_NetworkAddress());
+  auto address_item = DLLCreateNewUITextItem(own_address, UICOL_TEXT_NORMAL);
+  auto address_text = DLLTextCreate(main_wnd, address_item, 0, 185, UIF_CENTER);
+  char own_name[60];
+  snprintf(own_name, sizeof(own_name), "Name: %s", DC_PlayerName());
+  auto name_on_item = DLLCreateNewUITextItem(own_name, UICOL_HOTSPOT_HI);
+  auto name_off_item = DLLCreateNewUITextItem(own_name, UICOL_HOTSPOT_LO);
+  auto name_hs = DLLHotSpotCreate(main_wnd, CHANGE_NAME_ID, KEY_N, name_off_item, name_on_item, 250, cury, 200, 15, 0);
+  bool name_changed = false;
+#endif
   DLLEditSetText(edit_box, szdip);
 
   DLLNewUIWindowLoadBackgroundImage(main_wnd, "multimain.ogf");
@@ -652,6 +691,15 @@ int MainMultiplayerMenu() {
         DLLShowNetgameInfo(&DLLNetwork_games[gameno]);
       }
     } break;
+#ifdef __DREAMCAST__
+    case CHANGE_NAME_ID:
+      if (DC_ChangePlayerName()) {
+        name_changed = true; // open this again to show it
+        exit_menu = 1;
+        DLLNewUIWindowClose(main_wnd);
+      }
+      break;
+#endif
     }
   }
   DLLNewUIWindowDestroy(main_wnd);
@@ -671,6 +719,13 @@ int MainMultiplayerMenu() {
   DLLDeleteUIItem(srch_hs);
   DLLDeleteUIItem(scan_hs);
   DLLDeleteUIItem(edit_box);
+#ifdef __DREAMCAST__
+  DLLDeleteUIItem(address_text);
+  DLLRemoveUITextItem(address_item);
+  DLLDeleteUIItem(name_hs);
+  DLLRemoveUITextItem(name_on_item);
+  DLLRemoveUITextItem(name_off_item);
+#endif
 
   DLLDeleteUIItem(info_hs);
   DLLRemoveUITextItem(info_on_text);
@@ -687,6 +742,10 @@ int MainMultiplayerMenu() {
   DLLRemoveUITextItem(srch_off_text);
   DLLRemoveUITextItem(scan_on_text);
   DLLRemoveUITextItem(scan_off_text);
+#ifdef __DREAMCAST__
+  if (name_changed)
+    return MainMultiplayerMenu();
+#endif
   return ret;
 }
 

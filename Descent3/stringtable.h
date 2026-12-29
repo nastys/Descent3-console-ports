@@ -72,7 +72,13 @@
 #define TXT_NOGOALSAVAIL TXT(45)      //"There are no goals available"
 #define TXT_USEPRESETS TXT(46)        //"Would you like to use one of the preset configurations?"
 #define TXT_NOGUIDEBOT TXT(47)        //"One second... Waking up."
+#ifdef __DREAMCAST__ // there is no keyboard
+#define TXT_PRESSESCRET "Return"
+#define TXT_SPACETOCONT "Press A to continue..."
+#else
+#define TXT_SPACETOCONT TXT(165)      //"Press space bar to continue..."
 #define TXT_PRESSESCRET TXT(48)       //"Press ESC to return"
+#endif
 #define TXT_VIDEO TXT(49)             //"Graphics"
 #define TXT_APPLY TXT(50)             //"Apply"
 #define TXT_GAMMA TXT(51)             //"Gamma"
@@ -189,7 +195,6 @@
 #define TXT_MLTCHOOSETYPE TXT(162)    //"Choose Game Type"
 #define TXT_MLTNOMULTI TXT(163)       //"No Multiplayer Files Found!"
 #define TXT_WPNSELPREC TXT(164)       //"Weapon Selection Precedence"
-#define TXT_SPACETOCONT TXT(165)      //"Press space bar to continue..."
 #define TXI_SCRNNONE 166              //"None"
 #define TXI_SCRNFEEBLE 167            //"Feeble"
 #define TXI_SCRNPOOR 168              //"Poor"
@@ -406,7 +411,11 @@
 #define TXT_DISALLOW TXT(379)         //"Disallow"
 #define TXT_SHIPSALLOWED TXT(380)     //"Ships Allowed:"
 #define TXT_WPNCFGHELP0 TXT(381)      //"Select weapon to switch that slot with another weapon."
+#ifdef __DREAMCAST__
+#define TXT_WPNCFGHELP1 "To disable a weapon, choose the X beside it and press A."
+#else
 #define TXT_WPNCFGHELP1 TXT(382)   //"To disable a weapon, click on the 'X' button or use CTRL-C on highlighted weapon."
+#endif
 #define TXT_CFGHELP_TEXT TXT(383)  //"%s may be configured using"
 #define TXT_WPNCFGHELP3 TXT(384)   //"Select weapon you want to switch precedence for:"
 #define TXT_WPNSELDISABLE TXT(385) //"Disable/Enable Slot"
@@ -764,8 +773,16 @@
 #define TXI_DISPLAYGAMEMSGCONSOLE 737        // "Displays Game Message Console"
 #define TXI_F12 738                          // "F12"
 #define TXI_DROPSMARKER 739                  // "Drops a Marker"
+#ifdef __DREAMCAST__
+#define TXT_SAVEGAMEHELP "Choose a slot and press A."
+#else
 #define TXT_SAVEGAMEHELP TXT(740)            // "Choose a slot to save game."
+#endif
+#ifdef __DREAMCAST__
+#define TXT_LOADGAMEHELP "Choose a slot and press A."
+#else
 #define TXT_LOADGAMEHELP TXT(741)            // "Choose a slot to load a saved game."
+#endif
 #define TXT_SAVEGAMEDUP TXT(742)             // "There is already a saved game of that name. Please choose another."
 #define TXT_OVERWRITESAVE TXT(743)           // "Overwrite current saved game?"
 #define TXT_CONTROL_TOGGLES TXT(744)         // "Input devices"
@@ -865,7 +882,11 @@
 #define TXT_ACCESSGUIDEBOT TXT(838)          // "Please wait, accessing Guidebot"
 #define TXT_ESCTOCANCEL TXT(839)             // "Press ESC to Cancel"
 #define TXT_QUITMESSAGE TXT(840)             // "Are you sure you want to exit?"
+#ifdef __DREAMCAST__
+#define TXT_CFGSCREENHELP "Choose '?' and then CLEAR to clear it."
+#else
 #define TXT_CFGSCREENHELP TXT(841)           // "Use CTRL-C to clear currently highlighted slot."
+#endif
 #define TXT_KEYCFGSCREENHELP1 TXT(842)       // "Press '?' for help"
 #define TXT_JOYCFGSCREENHELP1 TXT(843)       // "Press '?' for help, or to invert axis"
 #define TXT_KEYRAMPINGTIME TXT(844)          // "Key Ramping Time (s)"

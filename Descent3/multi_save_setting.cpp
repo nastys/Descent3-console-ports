@@ -78,11 +78,23 @@
 #include "ship.h"
 
 
+#ifdef __DREAMCAST__
+#include "memory_card.h"
+#include "sd_card.h"
+
+// There is one set of settings instead of a file for each, and it is also what a new game starts with
+static std::filesystem::path SettingsFile() { return std::filesystem::path(DC_WritableDirectory()) / "netgame.mps"; }
+#endif
+
 int MultiSaveSettings(const std::filesystem::path &filename) {
   CFILE *cf;
   char szoutput[MAX_MPS_LINE_LEN];
   int i;
+#ifdef __DREAMCAST__
+  cf = cfopen(SettingsFile(), "wt");
+#else
   cf = cfopen(filename, "wt");
+#endif
   if (!cf)
     return 0;
   snprintf(szoutput, sizeof(szoutput), "NAME\t%s", Netgame.name);
@@ -138,7 +150,11 @@ int MultiSaveSettings(const std::filesystem::path &filename) {
     }
   }
   cfclose(cf);
+#ifdef __DREAMCAST__
+  return DC_SaveFile(SettingsFile());
+#else
   return 1;
+#endif
 }
 
 int MultiLoadSettings(const std::filesystem::path &filename) {
@@ -147,7 +163,11 @@ int MultiLoadSettings(const std::filesystem::path &filename) {
   char *toklabel, *tokval;
   char seps[] = "\t ";
   int objid;
+#ifdef __DREAMCAST__
+  cf = cfopen(SettingsFile(), "rt");
+#else
   cf = cfopen(filename, "rt");
+#endif
   if (!cf)
     return 0;
 
@@ -268,5 +288,6 @@ int MultiLoadSettings(const std::filesystem::path &filename) {
       LOG_WARNING.printf("Unknown line in multiplayer config file %s\t%s", toklabel, tokval);
     }
   };
+  cfclose(cf);
   return 1;
 }

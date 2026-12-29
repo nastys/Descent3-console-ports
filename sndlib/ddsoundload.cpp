@@ -96,8 +96,12 @@
 #include "gamesequence.h"
 #include "log.h"
 
-sound_info Sounds[MAX_SOUNDS];
-sound_file_info SoundFiles[MAX_SOUND_FILES];
+sound_info Sounds[MAX_SOUNDS] VM_BSS;
+sound_file_info SoundFiles[MAX_SOUND_FILES] VM_BSS;
+
+#ifdef __DREAMCAST__
+#include "aica_mixer.h"
+#endif
 
 #define CLIP_ATTENUATION .5f
 
@@ -355,6 +359,15 @@ char SoundLoadWaveFile(const char *filename, float percent_volume, int sound_fil
         goto error_state;
       }
 
+#ifdef __DREAMCAST__
+      if (!aica_LoadSound(cfptr, cksize, bits_per_sample, CLIP_ATTENUATION * percent_volume,
+                          &SoundFiles[sound_file_index]))
+        goto error_state;
+      cfclose(cfptr);
+      SoundFiles[sound_file_index].use_count = 0;
+      SoundFiles[sound_file_index].used = true;
+      return 1;
+#endif
       // It is either 8 or 16 bit as validated from above
       if (bits_per_sample == 8) {
         int num_needed = 0;
@@ -501,6 +514,9 @@ error_state:
 void SoundLoadFree(int sound_file_index) {
   int i = sound_file_index;
 
+#ifdef __DREAMCAST__
+  aica_FreeSound(&SoundFiles[i]);
+#endif
   if (SoundFiles[i].used != 0) {
     if (SoundFiles[i].sample_8bit)
       mem_free(SoundFiles[i].sample_8bit);

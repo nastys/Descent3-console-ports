@@ -167,6 +167,11 @@
 
 #include "3d.h"
 
+#ifdef __DREAMCAST__
+extern float DC_Mine_view_z;
+extern ddgr_color DC_Mine_fade_color;
+#endif
+
 // Variables for debug/test
 #if (defined(_DEBUG) || defined(NEWEDITOR) || defined(EDITOR))
 

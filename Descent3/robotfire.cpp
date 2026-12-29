@@ -334,14 +334,14 @@ void WBClearInfo(object *obj) {
   }
 }
 
-void WBClearInfo(otype_wb_info static_wb[]) {
+void WBClearInfo(otype_wb_info static_wb[], int count) {
   int i;
   int j;
 
   if (static_wb == nullptr)
     return;
 
-  for (i = 0; i < MAX_WBS_PER_OBJ; i++) {
+  for (i = 0; i < count; i++) {
     static_wb[i].aiming_gp_index = 0;
     for (j = 0; j < MAX_WB_GUNPOINTS; j++) {
       static_wb[i].gp_weapon_index[j] = LASER_INDEX;

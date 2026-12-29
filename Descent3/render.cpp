@@ -46,6 +46,7 @@
 #include "lighting.h"
 #include "lightmap.h"
 #include "lightmap_info.h"
+#include "LoadLevel.h"
 #include "log.h"
 #include "viseffect.h"
 #include "weapon.h"
@@ -65,6 +66,9 @@
 #include "args.h"
 #ifdef EDITOR
 #include "editor\d3edit.h"
+#endif
+#ifdef __DREAMCAST__
+#include "pvr_extras.h"
 #endif
 
 extern float GetFPS();
@@ -146,7 +150,11 @@ struct smooth_spec_vert {
   float r, g, b;
   int used;
 };
+#ifdef __DREAMCAST__
+static smooth_spec_vert *Smooth_verts; // allocated when first needed, which is only with specular mapping turned on
+#else
 smooth_spec_vert Smooth_verts[MAX_VERTS_PER_ROOM];
+#endif
 // For scorch rendering
 uint16_t Scorches_to_render[MAX_FACES_PER_ROOM];
 int Num_scorches_to_render = 0;
@@ -156,6 +164,10 @@ fog_portal_data Fog_portal_data[MAX_FOGGED_ROOMS_PER_FRAME];
 int Num_fogged_rooms_this_frame = 0;
 float Room_light_val = 0;
 int Room_fog_plane_check = 0;
+#ifdef __DREAMCAST__
+float DC_Mine_view_z = 0; // nothing farther than this is drawn in a mine, or 0
+ddgr_color DC_Mine_fade_color = 0; // what is there instead
+#endif
 float Room_fog_distance = 0;
 float Room_fog_eye_distance = 0;
 vector Room_fog_plane, Room_fog_portal_vert;
@@ -183,7 +195,7 @@ light_glow LightGlowsThisFrame[MAX_LIGHT_GLOWS];
 int FastCoronas = 0;
 int Num_glows = 0, Num_glows_this_frame = 0;
 // For sorting our textures in state limited environments
-state_limited_element State_elements[MAX_STATE_ELEMENTS];
+state_limited_element State_elements[MAX_STATE_ELEMENTS] VM_BSS;
 // For terrain portals
 int Terrain_portal_left, Terrain_portal_right, Terrain_portal_top, Terrain_portal_bottom;
 // For deformation effect
@@ -304,7 +316,12 @@ void OutlineCurrentFace(room *rp, int facenum, int edgenum, int vertnum, ddgr_co
     ASSERT(rp->faces[facenum].lmi_handle != BAD_LMI_INDEX);
 
     p0.p3_flags = 0;
-    c0 = g3_RotatePoint(&p0, &LightmapInfo[rp->faces[facenum].lmi_handle].upper_left);
+#ifdef __DREAMCAST__
+    vector upper_left = GetLightmapGeometry(rp, &rp->faces[facenum]).upper_left;
+#else
+    vector upper_left = LightmapInfo[rp->faces[facenum].lmi_handle].upper_left;
+#endif
+    c0 = g3_RotatePoint(&p0, &upper_left);
     if (!c0) {
       // Draw a little cross at the current vert
       g3_ProjectPoint(&p0); // make sure projected
@@ -492,10 +509,20 @@ void RotateRoomPoints(room *rp, vector *world_vecs) {
       g3_ProjectPoint(&World_point_buffer[rp->wpb_index + i]);
     }
   } else {
+#ifdef __DREAMCAST__
+    // The buffer is in pages
+    for (i = 0; i < rp->num_verts;) {
+      g3Point *points = &World_point_buffer[rp->wpb_index + i];
+      const int count = std::min<int>(rp->num_verts - i, World_point_buffer.points_left(rp->wpb_index + i));
+      g3_RotatePoints(points, &world_vecs[i], count, true);
+      i += count;
+    }
+#else
     for (i = 0; i < rp->num_verts; i++) {
       g3_RotatePoint(&World_point_buffer[rp->wpb_index + i], &world_vecs[i]);
       g3_ProjectPoint(&World_point_buffer[rp->wpb_index + i]);
     }
+#endif
   }
 }
 
@@ -583,10 +610,8 @@ void MarkFacesForRendering(int roomnum, clip_wnd *wnd) {
     // If this room contains a mirror, just mark all faces as visible
     // Else go through and figure out which ones are visible from the current portal
     if (rp->mirror_face == -1 || !Detail_settings.Mirrored_surfaces) {
-      // Do pointer dereferencing instead of array lookup for speed reasons
-      g3Point *pnt = &World_point_buffer[rp->wpb_index];
-      for (i = 0; i < rp->num_verts; i++, pnt++) {
-        Room_clips[i] = clip2d(pnt, wnd);
+      for (i = 0; i < rp->num_verts; i++) {
+        Room_clips[i] = clip2d(&World_point_buffer[rp->wpb_index + i], wnd);
       }
       face *fp = &rp->faces[0];
       for (i = 0; i < rp->num_faces; i++, fp++) {
@@ -599,9 +624,8 @@ void MarkFacesForRendering(int roomnum, clip_wnd *wnd) {
     } else {
       if (rp->flags & RF_MIRROR_VISIBLE) // If this room is already mirror, just return
         return;
-      g3Point *pnt = &World_point_buffer[rp->wpb_index];
-      for (i = 0; i < rp->num_verts; i++, pnt++) {
-        Room_clips[i] = clip2d(pnt, wnd);
+      for (i = 0; i < rp->num_verts; i++) {
+        Room_clips[i] = clip2d(&World_point_buffer[rp->wpb_index + i], wnd);
       }
       int done = 0;
       face *fp;
@@ -635,7 +659,7 @@ void MarkFacesForRendering(int roomnum, clip_wnd *wnd) {
 
   // Mark objects for rendering
   int objnum;
-  for (objnum = rp->objects; (objnum != -1); objnum = Objects[objnum].next) {
+  for (objnum = rp->objects; (objnum != -1); objnum = ObjNext(objnum)) {
     object *obj = &Objects[objnum];
     uint8_t anded = 0xff;
     g3Point pnts[8];
@@ -762,8 +786,29 @@ void CheckFogPortalExtents(int roomnum, int portalnum) {
     Fog_portal_data[found_room].close_face = fp;
   }
 }
+#ifdef __DREAMCAST__
+constexpr float EYE_MARGIN = 5; // the radius of a ship
 
-g3Point Combined_portal_points[MAX_VERTS_PER_FACE * 5];
+// Whether the eye, which is near the plane of the face, is also within it or nearly so
+static bool EyeIsAtFace(const room *rp, const face *fp) {
+  vector low = rp->verts[fp->face_verts[0]], high = low;
+  for (int i = 1; i < fp->num_verts; i++) {
+    const vector &v = rp->verts[fp->face_verts[i]];
+    for (int k = 0; k < 3; k++) {
+      low[k] = std::min(low[k], v[k]);
+      high[k] = std::max(high[k], v[k]);
+    }
+  }
+  for (int k = 0; k < 3; k++) {
+    if (Viewer_eye[k] < low[k] - EYE_MARGIN || Viewer_eye[k] > high[k] + EYE_MARGIN)
+      return false;
+  }
+  return true;
+}
+#endif
+
+
+g3Point Combined_portal_points[MAX_VERTS_PER_FACE * 5] VM_BSS;
 void BuildRoomListSub(int start_room_num, clip_wnd *wnd, int depth) {
   room *rp = &Rooms[start_room_num];
   int i, t;
@@ -824,7 +869,18 @@ void BuildRoomListSub(int start_room_num, clip_wnd *wnd, int depth) {
     // See if portal is facing toward us
     if (!external_door_hack && !(pp->flags & PF_COMBINED)) {
       vector check_v = Viewer_eye - rp->verts[fp->face_verts[0]];
-      if (vm_Dot3Product(check_v, fp->normal) <= 0) {
+      const float eye_dist = vm_Dot3Product(check_v, fp->normal);
+#ifdef __DREAMCAST__
+      // At a closed door, the ship can stop with its center in the doorway but still count as being in front of it. Without
+      // this, the door and what is around it would be missing.
+      if (depth == 0 && !(Rooms[croom].flags & RF_EXTERNAL) && eye_dist < 0.1f && eye_dist > -EYE_MARGIN && EyeIsAtFace(rp, fp)) {
+        MarkFacesForRendering(croom, wnd);
+        BuildRoomListSub(croom, wnd, depth + 1);
+        Room_depth_list[croom] = 255;
+        continue;
+      }
+#endif
+      if (eye_dist <= 0) {
         // not facing us
         continue;
       }
@@ -959,6 +1015,15 @@ void BuildRoomListSub(int start_room_num, clip_wnd *wnd, int depth) {
         cc.cc_or |= c;
       }
     }
+#ifdef __DREAMCAST__
+    if (DC_Mine_view_z > 0 && !((rp->flags | Rooms[croom].flags) & RF_EXTERNAL)) {
+      bool too_far = true;
+      for (i = 0; i < nv && too_far; i++)
+        too_far = Combined_portal_points[i].p3_z > DC_Mine_view_z;
+      if (too_far)
+        continue;
+    }
+#endif
     // If points are on screen, see if they're in the clip window
     if (cc.cc_and == 0 || external_door_hack) {
       bool clipped = 0;
@@ -984,10 +1049,15 @@ void BuildRoomListSub(int start_room_num, clip_wnd *wnd, int depth) {
         // make new clip window
         for (i = 0; i < nv; i++) {
           float x = pl[i]->p3_sx, y = pl[i]->p3_sy;
-          if (x < new_wnd.left)
-            new_wnd.left = x;
-          if (x > new_wnd.right)
-            new_wnd.right = x;
+#ifdef __DREAMCAST__
+          const float margin = DC_StereoMargin(pl[i]->p3_z); // each eye sees a bit more on one side
+#else
+          constexpr float margin = 0;
+#endif
+          if (x - margin < new_wnd.left)
+            new_wnd.left = x - margin;
+          if (x + margin > new_wnd.right)
+            new_wnd.right = x + margin;
           if (y < new_wnd.top)
             new_wnd.top = y;
           if (y > new_wnd.bot)
@@ -1098,7 +1168,7 @@ void BuildRoomList(int start_room_num) {
   Global_buffer_index += rp->num_verts;
 
   // Mark all objects in this room as visible
-  for (int objnum = rp->objects; (objnum != -1); objnum = Objects[objnum].next)
+  for (int objnum = rp->objects; (objnum != -1); objnum = ObjNext(objnum))
     Objects[objnum].flags |= OF_SAFE_TO_RENDER;
 
   // Initial clip window is whole screen
@@ -1241,8 +1311,8 @@ void RenderSpecularFaces(room *rp) {
 
     int save_w = lm_w(lm_handle);
     int save_h = lm_h(lm_handle);
-    GameLightmaps[lm_handle].width = lm_w(LightmapInfo[fp->lmi_handle].lm_handle);
-    GameLightmaps[lm_handle].height = lm_h(LightmapInfo[fp->lmi_handle].lm_handle);
+    GameLightmaps[lm_handle].width = lm_w(LightmapOf(fp->lmi_handle));
+    GameLightmaps[lm_handle].height = lm_h(LightmapOf(fp->lmi_handle));
     g3_DrawPoly(fp->num_verts, pointlist, lm_handle, MAP_TYPE_LIGHTMAP);
     GameLightmaps[lm_handle].width = save_w;
     GameLightmaps[lm_handle].height = save_h;
@@ -1270,6 +1340,11 @@ void RenderSpecularFacesFlat(room *rp) {
     return;
   }
   if (first) {
+#ifdef __DREAMCAST__
+    Smooth_verts = mem_rmalloc<smooth_spec_vert>(MAX_VERTS_PER_ROOM);
+    if (!Smooth_verts)
+      return;
+#endif
     first = 0;
     int i;
     for (i = 0; i < 32; i++) {
@@ -1286,7 +1361,11 @@ void RenderSpecularFacesFlat(room *rp) {
   g3Point *pointlist[MAX_VERTS_PER_FACE];
   g3Point pointbuffer[MAX_VERTS_PER_FACE];
   rend_SetOverlayType(OT_NONE);
+#ifdef __DREAMCAST__
+  rend_SetTextureType(TT_PERSPECTIVE); // the texture has how much each part of it shines
+#else
   rend_SetTextureType(TT_FLAT);
+#endif
   rend_SetLighting(LS_GOURAUD);
   rend_SetColorModel(CM_RGB);
   rend_SetAlphaType(AT_SPECULAR);
@@ -1315,7 +1394,7 @@ void RenderSpecularFacesFlat(room *rp) {
       continue;
     }
 
-    lm_handle = LightmapInfo[fp->lmi_handle].lm_handle;
+    lm_handle = LightmapOf(fp->lmi_handle);
     data = (uint16_t *)lm_data(lm_handle);
     w = lm_w(lm_handle);
     h = lm_h(lm_handle);
@@ -1345,6 +1424,31 @@ void RenderSpecularFacesFlat(room *rp) {
       vector subvec = Viewer_eye - rp->verts[fp->face_verts[vn]];
       vm_NormalizeVectorFast(&subvec);
       if (!(rp->flags & RF_EXTERNAL)) {
+#ifdef __DREAMCAST__
+        const face_highlights lights = DC_GetHighlights(fp->special_handle);
+        vector normal = fp->normal;
+        if (lights.vertnorms && (GameTextures[fp->tmap].flags & TF_SMOOTH_SPECULAR)) {
+          const int8_t *n = lights.vertnorms + vn * 3;
+          normal = vector{n[0] / 127.0f, n[1] / 127.0f, n[2] / 127.0f};
+        }
+        for (t = 0; t < lights.count; t++) {
+          const highlight_source &light = DC_HighlightSource(lights.sources[t]);
+          vector incident_norm = rp->verts[fp->face_verts[vn]] - light.center;
+          vm_NormalizeVectorFast(&incident_norm);
+          incident_norm -= normal * (2 * vm_Dot3Product(incident_norm, normal));
+          const float dotp = std::min(1.0f, float(vm_Dot3Product(subvec, incident_norm)));
+          if (dotp <= 0)
+            continue;
+          const int index = (MAX_SPECULAR_INCREMENTS - 1) * dotp;
+          scalar = Specular_tables[material_type][index] * Specular_scalars[std::min(lights.num, 4) - 1][t];
+          rv += scalar * lm_red[(light.color >> 10) & 0x1f];
+          gv += scalar * lm_green[(light.color >> 5) & 0x1f];
+          bv += scalar * lm_blue[light.color & 0x1f];
+        }
+        rv = std::min(1.0f, rv);
+        gv = std::min(1.0f, gv);
+        bv = std::min(1.0f, bv);
+#else
         int limit = SpecialFaces[fp->special_handle].num;
         int spec_index = limit - 1;
         /*if (GameTextures[fp->tmap].flags & TF_SMOOTH_SPECULAR)
@@ -1374,7 +1478,7 @@ void RenderSpecularFacesFlat(room *rp) {
             upvec = d * SpecialFaces[fp->special_handle].vertnorms[vn];
           } else {
             d = vm_Dot3Product(incident_norm, fp->normal);
-            upvec = d * fp->normal;
+            upvec = d * vector(fp->normal);
           }
           incident_norm -= (2 * upvec);
           float dotp = vm_Dot3Product(subvec, incident_norm);
@@ -1393,12 +1497,13 @@ void RenderSpecularFacesFlat(room *rp) {
             bv = std::min<float>(1.0, (bv + (scalar * cb)));
           }
         }
+#endif
       } else {
         vector incident_norm = rp->verts[fp->face_verts[vn]] - Terrain_sky.satellite_vectors[0];
         vm_NormalizeVectorFast(&incident_norm);
 
         float d = vm_Dot3Product(incident_norm, fp->normal);
-        vector upvec = d * fp->normal;
+        vector upvec = d * vector(fp->normal);
         incident_norm -= (2 * upvec);
         float dotp = vm_Dot3Product(subvec, incident_norm);
         if (dotp > 1)
@@ -1505,8 +1610,10 @@ void UpdateSpecularFace(room *rp, face *fp) {
           if (handle<0)
                   return;
   }*/
+#ifndef __DREAMCAST__ // this renderer can do it
   if (Renderer_type == RENDERER_OPENGL)
     return;
+#endif
   int n = Num_specular_faces_to_render;
   if (n >= MAX_SPECULAR_FACES)
     return;
@@ -1529,10 +1636,38 @@ void UpdateFogFace(room *rp, face *fp) {
   Fog_faces[Num_fog_faces_to_render++] = fp - rp->faces;
 }
 
+// How much of the fog covers a point of a room, see SetupRoomFog()
+static float RoomFogAmount(const room *rp, const vector *vec) {
+  scalar mag = 0;
+
+  if (Room_fog_plane_check == 0) {
+    // Outside of the room
+    // Now we must generate the split point. This is simply
+    // an equation in the form Origin + t*Direction
+
+    scalar dist = vm_Dot3Product(*vec, Room_fog_plane) + Room_fog_distance;
+
+    vector subvec = *vec - Viewer_eye;
+    scalar t = Room_fog_eye_distance / (Room_fog_eye_distance - dist);
+    vector portal_point = Viewer_eye + (t * subvec);
+
+    float eye_distance = -(vm_Dot3Product(Viewer_orient.fvec, portal_point));
+    mag = vm_Dot3Product(Viewer_orient.fvec, *vec) + eye_distance;
+  } else if (Room_fog_plane_check == 1) {
+    // In the room, distance from
+    mag = vm_Dot3Product(Room_fog_plane, *vec) + Room_fog_distance;
+  }
+  scalar scalar = mag / rp->fog_depth;
+  if (scalar > 1)
+    scalar = 1;
+  if (scalar < 0)
+    scalar = 0;
+  return scalar * Room_light_val;
+}
+
 // Render a fog layer on top of a face
 void RenderFogFaces(room *rp) {
   int vn;
-  float eye_distance;
   g3Point *pointlist[MAX_VERTS_PER_FACE];
   g3Point pointbuffer[MAX_VERTS_PER_FACE];
   rend_SetOverlayType(OT_NONE);
@@ -1552,33 +1687,7 @@ void RenderFogFaces(room *rp) {
       g3Point *p = &pointbuffer[vn];
       pointlist[vn] = p;
 
-      scalar mag = 0;
-
-      if (Room_fog_plane_check == 0) {
-        // Outside of the room
-        vector *vec = &rp->verts[fp->face_verts[vn]];
-        // Now we must generate the split point. This is simply
-        // an equation in the form Origin + t*Direction
-
-        scalar dist = vm_Dot3Product(*vec, Room_fog_plane) + Room_fog_distance;
-
-        vector subvec = *vec - Viewer_eye;
-        scalar t = Room_fog_eye_distance / (Room_fog_eye_distance - dist);
-        vector portal_point = Viewer_eye + (t * subvec);
-
-        eye_distance = -(vm_Dot3Product(Viewer_orient.fvec, portal_point));
-        mag = vm_Dot3Product(Viewer_orient.fvec, *vec) + eye_distance;
-      } else if (Room_fog_plane_check == 1) {
-        // In the room, distance from
-        vector *vec = &rp->verts[fp->face_verts[vn]];
-        mag = vm_Dot3Product(Room_fog_plane, *vec) + Room_fog_distance;
-      }
-      scalar scalar = mag / rp->fog_depth;
-      if (scalar > 1)
-        scalar = 1;
-      if (scalar < 0)
-        scalar = 0;
-      p->p3_a = scalar * Room_light_val;
+      p->p3_a = RoomFogAmount(rp, &rp->verts[fp->face_verts[vn]]);
 
       p->p3_flags |= PF_RGBA;
     }
@@ -1622,6 +1731,7 @@ void RenderScorchesForRoom(room *rp) {
 void RenderLightmapFace(room *rp, int facenum) {
   int vn, drawn = 0;
   face *fp = &rp->faces[facenum];
+  const texture &face_texture = GameTextures[fp->tmap];
   g3Point *pointlist[MAX_VERTS_PER_FACE];
   g3Point pointbuffer[MAX_VERTS_PER_FACE];
   uint8_t face_code = 255;
@@ -1636,15 +1746,15 @@ void RenderLightmapFace(room *rp, int facenum) {
     if (fp->portal_num != -1)
       return;
   }
-  if (GameTextures[fp->tmap].flags & TF_SATURATE)
+  if (face_texture.flags & TF_SATURATE)
     return;
 #ifdef EDITOR
   if (In_editor_mode && !Lighting_on)
     return;
 #endif
-  int lm_handle = LightmapInfo[fp->lmi_handle].lm_handle;
+  int lm_handle = LightmapOf(fp->lmi_handle);
   // Setup saturation if needed
-  if (GameTextures[fp->tmap].flags & TF_SATURATE_LIGHTMAP)
+  if (face_texture.flags & TF_SATURATE_LIGHTMAP)
     rend_SetAlphaType(AT_LIGHTMAP_BLEND_SATURATE);
   // Our lightmaps aren't square, but our destination texture surfaces are
   // Use these scalars to get them into the correct coordinates
@@ -1680,7 +1790,7 @@ void RenderLightmapFace(room *rp, int facenum) {
 
   if (face_code) // This entire face is off the scren
     return;
-  rend_SetAlphaValue(GameTextures[fp->tmap].alpha * 255);
+  rend_SetAlphaValue(face_texture.alpha * 255);
   if (fp->flags & FF_TRIANGULATED)
     g3_SetTriangulationTest(1);
   // Draw the damn thing
@@ -1688,7 +1798,7 @@ void RenderLightmapFace(room *rp, int facenum) {
   if (fp->flags & FF_TRIANGULATED)
     g3_SetTriangulationTest(0);
   // Restore if using saturated blending
-  if (GameTextures[fp->tmap].flags & TF_SATURATE_LIGHTMAP)
+  if (face_texture.flags & TF_SATURATE_LIGHTMAP)
     rend_SetAlphaType(AT_LIGHTMAP_BLEND);
 }
 // Draw the specified face
@@ -1697,6 +1807,7 @@ void RenderLightmapFace(room *rp, int facenum) {
 void RenderFace(room *rp, int facenum) {
   int vn, drawn = 0;
   face *fp = &rp->faces[facenum];
+  const texture &face_texture = GameTextures[fp->tmap];
   g3Point *pointlist[MAX_VERTS_PER_FACE];
   g3Point pointbuffer[MAX_VERTS_PER_FACE];
   int bm_handle;
@@ -1707,6 +1818,7 @@ void RenderFace(room *rp, int facenum) {
   static int first = 1;
   static float lm_red[32], lm_green[32], lm_blue[32];
   bool spec_face = 0;
+  bool fog_included = false; // no need to draw it on top
   face_cc.cc_and = 0xff;
   face_cc.cc_or = 0;
 #ifdef EDITOR
@@ -1724,20 +1836,20 @@ void RenderFace(room *rp, int facenum) {
   }
   if (rp->flags & RF_TRIANGULATE)
     do_triangle_test = 1;
-  if (!Render_mirror_for_room && Detail_settings.Specular_lighting && (GameTextures[fp->tmap].flags & TF_SPECULAR) &&
+  if (!Render_mirror_for_room && Detail_settings.Specular_lighting && (face_texture.flags & TF_SPECULAR) &&
       ((fp->special_handle != BAD_SPECIAL_FACE_INDEX) || (rp->flags & RF_EXTERNAL)))
     spec_face = 1;
   // Figure out if there is any texture sliding
-  if (GameTextures[fp->tmap].slide_u != 0) {
-    int int_time = Gametime / GameTextures[fp->tmap].slide_u;
-    float norm_time = Gametime - (int_time * GameTextures[fp->tmap].slide_u);
-    norm_time /= GameTextures[fp->tmap].slide_u;
+  if (face_texture.slide_u != 0) {
+    int int_time = Gametime / face_texture.slide_u;
+    float norm_time = Gametime - (int_time * face_texture.slide_u);
+    norm_time /= face_texture.slide_u;
     uchange = norm_time;
   }
-  if (GameTextures[fp->tmap].slide_v != 0) {
-    int int_time = Gametime / GameTextures[fp->tmap].slide_v;
-    float norm_time = Gametime - (int_time * GameTextures[fp->tmap].slide_v);
-    norm_time /= GameTextures[fp->tmap].slide_v;
+  if (face_texture.slide_v != 0) {
+    int int_time = Gametime / face_texture.slide_v;
+    float norm_time = Gametime - (int_time * face_texture.slide_v);
+    norm_time /= face_texture.slide_v;
     vchange = norm_time;
   }
   // Build list of points and UVLs for this face
@@ -1771,8 +1883,13 @@ void RenderFace(room *rp, int facenum) {
   } else {
 
     for (vn = 0; vn < fp->num_verts; vn++) {
+#ifdef __DREAMCAST__
+      // Each face sets everything it uses, so the points don't have to be copied
+      g3Point *p = &World_point_buffer[rp->wpb_index + fp->face_verts[vn]];
+#else
       pointbuffer[vn] = World_point_buffer[rp->wpb_index + fp->face_verts[vn]];
       g3Point *p = &pointbuffer[vn];
+#endif
       pointlist[vn] = p;
       p->p3_uvl.u = fp->face_uvls[vn].u;
       p->p3_uvl.v = fp->face_uvls[vn].v;
@@ -1798,7 +1915,7 @@ void RenderFace(room *rp, int facenum) {
   }
   if (face_cc.cc_and) // This entire face is off the screen
   {
-    if (spec_face && GameTextures[fp->tmap].flags & TF_SMOOTH_SPECULAR) {
+    if (spec_face && face_texture.flags & TF_SMOOTH_SPECULAR) {
       fp->flags |= FF_SPEC_INVISIBLE;
       UpdateSpecularFace(rp, fp);
     }
@@ -1816,18 +1933,17 @@ void RenderFace(room *rp, int facenum) {
     }
 
     if (fp->flags & FF_LIGHTMAP) {
-      int lm_handle = LightmapInfo[fp->lmi_handle].lm_handle;
-      uint16_t *data = (uint16_t *)lm_data(lm_handle);
+      int lm_handle = LightmapOf(fp->lmi_handle);
       int w = lm_w(lm_handle);
       int h = lm_h(lm_handle);
 
       for (int i = 0; i < fp->num_verts; i++) {
         float u = fp->face_uvls[i].u2 * (w - 1);
         float v = fp->face_uvls[i].v2 * (h - 1);
-        g3Point *p = &pointbuffer[i];
+        g3Point *p = pointlist[i];
         int int_u = u;
         int int_v = v;
-        uint16_t texel = data[int_v * w + int_u];
+        uint16_t texel = lm_texel(lm_handle, int_u, int_v);
         int r = (texel >> 10) & 0x1f;
         int g = (texel >> 5) & 0x1f;
         int b = (texel) & 0x1f;
@@ -1838,7 +1954,7 @@ void RenderFace(room *rp, int facenum) {
       }
     } else {
       for (int i = 0; i < fp->num_verts; i++) {
-        g3Point *p = &pointbuffer[i];
+        g3Point *p = pointlist[i];
         p->p3_r = p->p3_l;
         p->p3_g = p->p3_l;
         p->p3_b = p->p3_l;
@@ -1847,8 +1963,8 @@ void RenderFace(room *rp, int facenum) {
     }
   }
   // Get bitmap handle
-  if ((fp->flags & FF_DESTROYED) && (GameTextures[fp->tmap].flags & TF_DESTROYABLE)) {
-    bm_handle = GetTextureBitmap(GameTextures[fp->tmap].destroy_handle, 0);
+  if ((fp->flags & FF_DESTROYED) && (face_texture.flags & TF_DESTROYABLE)) {
+    bm_handle = GetTextureBitmap(face_texture.destroy_handle, 0);
     ASSERT(bm_handle != -1);
   } else
     bm_handle = GetTextureBitmap(fp->tmap, 0);
@@ -1870,7 +1986,7 @@ void RenderFace(room *rp, int facenum) {
            rp != &Rooms[Mirror_room])
     rend_SetAlphaValue(255); // This prevents mirrors from rendering each other
   else
-    rend_SetAlphaValue(GameTextures[fp->tmap].alpha * 255);
+    rend_SetAlphaValue(face_texture.alpha * 255);
   if (!UseHardware)
     rend_SetLighting(Lighting_on ? LS_GOURAUD : LS_NONE);
   else
@@ -1881,11 +1997,11 @@ void RenderFace(room *rp, int facenum) {
     rend_SetColorModel(CM_RGB);
   // Set lighting map
   if ((fp->flags & FF_LIGHTMAP) != 0) {
-    if (GameTextures[fp->tmap].flags & TF_SATURATE)
+    if (face_texture.flags & TF_SATURATE)
       rend_SetOverlayType(OT_NONE);
     else
       rend_SetOverlayType(OT_BLEND);
-    rend_SetOverlayMap(LightmapInfo[fp->lmi_handle].lm_handle);
+    rend_SetOverlayMap(LightmapOf(fp->lmi_handle));
   } else
     rend_SetOverlayType(OT_NONE);
   // Select texture type
@@ -1919,8 +2035,26 @@ void RenderFace(room *rp, int facenum) {
       goto draw_fog;
     }
   }
+#ifdef __DREAMCAST__
+  // The fog of the room is part of most faces, rather than another blended layer on top of everything
+  fog_included = (rp->flags & RF_FOG) && Detail_settings.Fog_enabled && !Render_mirror_for_room && !In_editor_mode &&
+                 (GetFaceAlpha(fp, bm_handle) & ~ATF_TEXTURE) == AT_ALWAYS;
+  if (fog_included) {
+    float most = 0;
+    for (vn = 0; vn < fp->num_verts; vn++) {
+      const float amount = RoomFogAmount(rp, &rp->verts[fp->face_verts[vn]]);
+      pointlist[vn]->p3_a = amount;
+      most = std::max(most, amount);
+    }
+    if (most > 0)
+      DC_SetPointFog(true, rp->fog_r, rp->fog_g, rp->fog_b);
+  }
+#endif
   // Draw the damn thing
   drawn = g3_DrawPoly(fp->num_verts, pointlist, bm_handle, MAP_TYPE_BITMAP, &face_cc);
+#ifdef __DREAMCAST__
+  DC_SetPointFog(false);
+#endif
 #ifdef EDITOR
   if (TSearch_on) {
     if (rend_GetPixel(TSearch_x, TSearch_y) != oldcolor) {
@@ -1934,7 +2068,7 @@ void RenderFace(room *rp, int facenum) {
   // Do light saturation
   if (!Render_mirror_for_room && Rendering_main_view && drawn && fp->portal_num == -1 &&
       ((fp->flags & FF_CORONA) || FastCoronas) && (fp->flags & FF_LIGHTMAP) && UseHardware &&
-      (GameTextures[fp->tmap].flags & TF_LIGHT)) {
+      (face_texture.flags & TF_LIGHT)) {
     if (Num_glows_this_frame < MAX_LIGHT_GLOWS && Detail_settings.Coronas_enabled) {
       LightGlowsThisFrame[Num_glows_this_frame].roomnum = rp - Rooms;
       LightGlowsThisFrame[Num_glows_this_frame].facenum = facenum;
@@ -1946,7 +2080,7 @@ void RenderFace(room *rp, int facenum) {
     if (drawn)
       UpdateSpecularFace(rp, fp);
     else {
-      if (GameTextures[fp->tmap].flags & TF_SMOOTH_SPECULAR) {
+      if (face_texture.flags & TF_SMOOTH_SPECULAR) {
         fp->flags |= FF_SPEC_INVISIBLE;
         UpdateSpecularFace(rp, fp);
       }
@@ -1964,7 +2098,7 @@ void RenderFace(room *rp, int facenum) {
   }
 
 draw_fog:
-  if (!Render_mirror_for_room && !In_editor_mode && drawn && (rp->flags & RF_FOG) && UseHardware) {
+  if (!fog_included && !Render_mirror_for_room && !In_editor_mode && drawn && (rp->flags & RF_FOG) && UseHardware) {
     UpdateFogFace(rp, fp);
   }
 
@@ -1973,7 +2107,7 @@ draw_fog:
   // Mark it as rendered
   if (drawn)
     fp->renderframe = FrameCount % 256;
-// if (Render_mirror_for_room && (GameTextures[fp->tmap].flags & TF_ALPHA))
+// if (Render_mirror_for_room && (face_texture.flags & TF_ALPHA))
 // rend_SetZBufferWriteMask (1);
 #ifdef EDITOR
   if (OUTLINE_ON(OM_MINE)) // Outline the face
@@ -2026,12 +2160,17 @@ draw_fog:
       ASSERT(fp->lmi_handle != BAD_LMI_INDEX);
 
       lightmap_info *lmi = &LightmapInfo[fp->lmi_handle];
+#ifdef __DREAMCAST__
+      const lightmap_geometry geometry = GetLightmapGeometry(rp, fp), *geo = &geometry;
+#else
+      const lightmap_info *geo = lmi;
+#endif
       uint16_t *src_data = (uint16_t *)lm_data(lmi->lm_handle);
       matrix facematrix;
-      vector fvec = -lmi->normal;
+      vector fvec = -vector(geo->normal);
       vm_VectorToMatrix(&facematrix, &fvec, nullptr, nullptr);
-      vector rvec = facematrix.rvec * lmi->xspacing;
-      vector uvec = facematrix.uvec * lmi->yspacing;
+      vector rvec = facematrix.rvec * geo->xspacing;
+      vector uvec = facematrix.uvec * geo->yspacing;
       vm_TransposeMatrix(&facematrix);
       int w = lm_w(lmi->lm_handle);
       int h = lm_h(lmi->lm_handle);
@@ -2041,16 +2180,16 @@ draw_fog:
         vector evec[20];
         int y = i / w;
         int x = i % w;
-        evec[0] = lmi->upper_left - (y * uvec) + (x * rvec);
+        evec[0] = vector(geo->upper_left) - (y * uvec) + (x * rvec);
         g3_RotatePoint(&epoints[0], &evec[0]);
         pointlist[0] = &epoints[0];
-        evec[1] = lmi->upper_left - (y * uvec) + ((x + 1) * rvec);
+        evec[1] = vector(geo->upper_left) - (y * uvec) + ((x + 1) * rvec);
         g3_RotatePoint(&epoints[1], &evec[1]);
         pointlist[1] = &epoints[1];
-        evec[2] = lmi->upper_left - ((y + 1) * uvec) + ((x + 1) * rvec);
+        evec[2] = vector(geo->upper_left) - ((y + 1) * uvec) + ((x + 1) * rvec);
         g3_RotatePoint(&epoints[2], &evec[2]);
         pointlist[2] = &epoints[2];
-        evec[3] = lmi->upper_left - ((y + 1) * uvec) + (x * rvec);
+        evec[3] = vector(geo->upper_left) - ((y + 1) * uvec) + (x * rvec);
         g3_RotatePoint(&epoints[3], &evec[3]);
         pointlist[3] = &epoints[3];
 
@@ -2254,6 +2393,15 @@ void RenderRoomUnsorted(room *rp) {
 
     if (!FaceIsRenderable(rp, fp))
       continue; // skip this face
+#ifdef __DREAMCAST__
+    if (DC_Mine_view_z > 0 && !(rp->flags & RF_EXTERNAL)) {
+      bool too_far = true;
+      for (int vn = 0; vn < fp->num_verts && too_far; vn++)
+        too_far = World_point_buffer[rp->wpb_index + fp->face_verts[vn]].p3_z > DC_Mine_view_z;
+      if (too_far)
+        continue;
+    }
+#endif
 
 #ifdef EDITOR
     if (In_editor_mode) {
@@ -2288,7 +2436,7 @@ void RenderRoomUnsorted(room *rp) {
         // setup order list
         State_elements[rcount].facenum = fn;
         if (fp->flags & FF_LIGHTMAP)
-          State_elements[rcount].sort_key = (LightmapInfo[fp->lmi_handle].lm_handle * MAX_TEXTURES) + fp->tmap;
+          State_elements[rcount].sort_key = (LightmapOf(fp->lmi_handle) * MAX_TEXTURES) + fp->tmap;
         else
           State_elements[rcount].sort_key = fp->tmap;
         rcount++;
@@ -2434,11 +2582,11 @@ void RenderSingleLightGlow2(int index) {
   // Get size of light
   float size = LightGlows[index].size;
   vector center = LightGlows[index].center;
-  vector corona_pos = center + (fp->normal * size);
+  vector corona_pos = center + (vector(fp->normal) * size);
   bm_handle = star_handle;
   matrix mat, rot_mat;
   vector fvec, uvec, temp_vec, rvec;
-  temp_vec = -fp->normal;
+  temp_vec = -vector(fp->normal);
 
   vm_VectorToMatrix(&mat, nullptr, &temp_vec, nullptr);
 
@@ -2503,7 +2651,7 @@ void CheckLightGlowsForRoom(room *rp) {
       verts[t] = rp->verts[fp->face_verts[t]];
     float size = sqrt(vm_GetCentroid(&center, verts, fp->num_verts));
     size *= 2;
-    center += (fp->normal / 4);
+    center += (vector(fp->normal) / 4);
     if (vm_VectorDistanceQuick(&center, &Viewer_eye) < (size * CORONA_DIST_CUTOFF))
       continue;
     // Check if we can see this light
@@ -2532,7 +2680,22 @@ void CheckLightGlowsForRoom(room *rp) {
     fq.flags = FQ_CHECK_OBJS | FQ_NO_RELINK | FQ_IGNORE_WEAPONS | FQ_ROBOTS_AS_SPHERE | FQ_PLAYERS_AS_SPHERE;
     fq.thisobjnum = -1;
     fq.ignore_obj_list = nullptr;
+#ifdef __DREAMCAST__
+    // Glows appear and vanish slowly, so look for each of them only in every third frame
+    static struct {
+      const face *fp;
+      int frame, fate;
+    } seen[64];
+    auto &last = seen[(LightGlowsThisFrame[i].facenum + (rp - Rooms) * 7) % std::size(seen)];
+    if (last.fp != fp || static_cast<unsigned>(FrameCount - last.frame) >= 3) {
+      last.fp = fp;
+      last.frame = FrameCount;
+      last.fate = fvi_FindIntersection(&fq, &hit_info);
+    }
+    const int fate = last.fate;
+#else
     int fate = fvi_FindIntersection(&fq, &hit_info);
+#endif
     if (fate != HIT_NONE)
       continue;
     SetGlowStatus(rp - Rooms, LightGlowsThisFrame[i].facenum, &center, size, FastCoronas);
@@ -2590,7 +2753,8 @@ void BuildMirroredRoomListSub(int start_room_num, clip_wnd *wnd) {
   room *mirror_rp = &Rooms[Mirror_room];
   vector *mirror_vec = &mirror_rp->verts[mirror_rp->faces[mirror_rp->mirror_face].face_verts[0]];
   face *mirror_fp = &mirror_rp->faces[mirror_rp->mirror_face];
-  vector *mirror_norm = &mirror_fp->normal;
+  vector mirror_normal = mirror_fp->normal;
+  vector *mirror_norm = &mirror_normal;
   // This is how far the mirror face is from the normalized plane
   float mirror_dist =
       -(mirror_vec->x() * mirror_norm->x() + mirror_vec->y() * mirror_norm->y() + mirror_vec->z() * mirror_norm->z());
@@ -2673,10 +2837,15 @@ void BuildMirroredRoomListSub(int start_room_num, clip_wnd *wnd) {
         // make new clip window
         for (i = 0; i < nv; i++) {
           float x = pl[i]->p3_sx, y = pl[i]->p3_sy;
-          if (x < new_wnd.left)
-            new_wnd.left = x;
-          if (x > new_wnd.right)
-            new_wnd.right = x;
+#ifdef __DREAMCAST__
+          const float margin = DC_StereoMargin(pl[i]->p3_z); // each eye sees a bit more on one side
+#else
+          constexpr float margin = 0;
+#endif
+          if (x - margin < new_wnd.left)
+            new_wnd.left = x - margin;
+          if (x + margin > new_wnd.right)
+            new_wnd.right = x + margin;
           if (y < new_wnd.top)
             new_wnd.top = y;
           if (y > new_wnd.bot)
@@ -2717,7 +2886,8 @@ void BuildMirroredRoomList() {
   room *mirror_rp = &Rooms[Mirror_room];
   vector *mirror_vec = &mirror_rp->verts[mirror_rp->faces[mirror_rp->mirror_face].face_verts[0]];
   face *mirror_fp = &mirror_rp->faces[mirror_rp->mirror_face];
-  vector *mirror_norm = &mirror_fp->normal;
+  vector mirror_normal = mirror_fp->normal;
+  vector *mirror_norm = &mirror_normal;
   // This is how far the mirror face is from the normalized plane
   float mirror_dist =
       -(mirror_vec->x() * mirror_norm->x() + mirror_vec->y() * mirror_norm->y() + mirror_vec->z() * mirror_norm->z());
@@ -2805,13 +2975,27 @@ void BuildMirroredRoomList() {
 
   BuildMirroredRoomListSub(Mirror_room, &new_wnd);
 }
+#ifdef __DREAMCAST__
+#include <vector>
+static std::vector<vector> mirror_dest_vecs;
+static std::vector<g3Point> mirror_save_points;
+#else
 vector mirror_dest_vecs[MAX_VERTS_PER_ROOM];
 g3Point mirror_save_points[MAX_VERTS_PER_ROOM];
+#endif
 // Renders a mirror flipped about the mirrored plane
 void RenderMirroredRoom(room *rp) {
   int i;
   uint16_t save_flags[MAX_FACES_PER_ROOM];
   bool restore_index = true;
+
+#ifdef __DREAMCAST__
+  // Sized for the largest room mirrored so far
+  if (static_cast<int>(mirror_dest_vecs.size()) < rp->num_verts) {
+    mirror_dest_vecs.resize(rp->num_verts);
+    mirror_save_points.resize(rp->num_verts);
+  }
+#endif
 
   // Save old rotated points
   if (rp->wpb_index == -1) {
@@ -2832,7 +3016,8 @@ void RenderMirroredRoom(room *rp) {
   room *mirror_rp = &Rooms[Mirror_room];
   vector *mirror_vec = &mirror_rp->verts[mirror_rp->faces[mirror_rp->mirror_face].face_verts[0]];
   face *mirror_fp = &mirror_rp->faces[mirror_rp->mirror_face];
-  vector *norm = &mirror_fp->normal;
+  vector mirror_normal = mirror_fp->normal;
+  vector *norm = &mirror_normal;
   // This is how far the mirror face is from the normalized plane
   float mirror_dist = -(mirror_vec->x() * norm->x() + mirror_vec->y() * norm->y() + mirror_vec->z() * norm->z());
 
@@ -2846,13 +3031,13 @@ void RenderMirroredRoom(room *rp) {
   vector revnorm = -*norm;
   g3_SetCustomClipPlane(1, mirror_vec, &revnorm);
 
-  RotateRoomPoints(rp, mirror_dest_vecs);
+  RotateRoomPoints(rp, &mirror_dest_vecs[0]);
 
   // Mark facing faces
   int save_frame = Facing_visited[rp - Rooms];
   Facing_visited[rp - Rooms] = 0;
 
-  MarkFacingFaces(rp - Rooms, mirror_dest_vecs);
+  MarkFacingFaces(rp - Rooms, &mirror_dest_vecs[0]);
   Facing_visited[rp - Rooms] = save_frame;
   // Render the mirror room
   rend_SetColorModel(CM_MONO);
@@ -2954,6 +3139,10 @@ void GetRoomDynamicScalar(vector *pos, room *rp, float *r, float *g, float *b) {
   float back_values_g[10];
   float front_values_b[10];
   float back_values_b[10];
+#ifdef __DREAMCAST__
+  if (rp->volume_source)
+    ReadVolumeLights(rp);
+#endif
   if (!rp->volume_lights) {
     *r = 1;
     *g = 1;
@@ -3038,7 +3227,7 @@ void RenderRoomObjects(room *rp) {
     return; // This function only works for mirrors now
 
   // Add objects to sort list
-  for (objnum = rp->objects; (objnum != -1) && (n_objs < MAX_OBJECTS_PER_ROOM); objnum = Objects[objnum].next) {
+  for (objnum = rp->objects; (objnum != -1) && (n_objs < MAX_OBJECTS_PER_ROOM); objnum = ObjNext(objnum)) {
     ASSERT(objnum != Objects[objnum].next);
     object *obj = &Objects[objnum];
 
@@ -3087,7 +3276,8 @@ void RenderRoomObjects(room *rp) {
     room *mirror_rp = &Rooms[Mirror_room];
     vector *mirror_vec = &mirror_rp->verts[mirror_rp->faces[mirror_rp->mirror_face].face_verts[0]];
     face *mirror_fp = &mirror_rp->faces[mirror_rp->mirror_face];
-    vector *norm = &mirror_fp->normal;
+    vector mirror_normal = mirror_fp->normal;
+    vector *norm = &mirror_normal;
     // This is how far the mirror face is from the normalized plane
     scalar mirror_dist = -(mirror_vec->x() * norm->x() + mirror_vec->y() * norm->y() + mirror_vec->z() * norm->z());
     // Setup mirror matrix
@@ -3181,7 +3371,7 @@ void CheckToRenderMineObjects(int roomnum) {
     float zdist;
     if (Render_mirror_for_room)
       return;
-    for (index = Rooms[roomnum].objects; index != -1; index = Objects[index].next) {
+    for (index = Rooms[roomnum].objects; index != -1; index = ObjNext(index)) {
       object *obj = &Objects[index];
       if (Objects[index].render_type == RT_NONE)
         continue;
@@ -3196,6 +3386,10 @@ void CheckToRenderMineObjects(int roomnum) {
         size = Weapons[Objects[index].id].phys_info.velocity.z();
       // Check if object is trivially rejected
       int visible = IsPointVisible(&obj->pos, size, &zdist); // calculate zdist
+#ifdef __DREAMCAST__
+      if (DC_Mine_view_z > 0 && zdist - size > DC_Mine_view_z && !(Rooms[roomnum].flags & RF_EXTERNAL))
+        continue;
+#endif
       if ((obj->type == OBJ_WEAPON && Weapons[obj->id].flags & WF_ELECTRICAL) || visible) {
         if (Num_postrenders < MAX_POSTRENDERS) {
           Postrender_list[Num_postrenders].type = PRT_OBJECT;
@@ -3361,6 +3555,10 @@ void RenderMine(int viewer_roomnum, int flag_automap, int called_from_terrain) {
     Terrain_portal_right = 0;
     Terrain_portal_left = Render_width;
   }
+#ifdef __DREAMCAST__
+  if (DC_Mine_view_z > 0 && !Called_from_terrain)
+    rend_FillRect(DC_Mine_fade_color, 0, 0, Render_width, Render_height);
+#endif
   // Build the list of visible rooms
   BuildRoomList(viewer_roomnum); // fills in Render_list & N_render_segs
 
@@ -3400,12 +3598,18 @@ void RenderMine(int viewer_roomnum, int flag_automap, int called_from_terrain) {
       if (Outline_release_mode & 1) {
         RenderRoomOutline(&Rooms[roomnum]);
       }
+#ifdef __DREAMCAST__
+      DC_DrawWithDistanceFade(!(Rooms[roomnum].flags & RF_EXTERNAL));
+#endif
       RenderRoom(&Rooms[roomnum]);
       Rooms_visited[roomnum] = (char)255;
       // Stuff objects into our postrender list
       CheckToRenderMineObjects(roomnum);
     }
   }
+#ifdef __DREAMCAST__
+  DC_DrawWithDistanceFade(false);
+#endif
   rend_SetOverlayType(OT_NONE); // turn off lightmap blending
   if (Must_render_terrain && !Called_from_terrain)
     rend_SetFogState(0);

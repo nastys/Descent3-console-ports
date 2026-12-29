@@ -53,7 +53,11 @@
 #include <cstdint>
 #include "vecmat.h"
 
+#ifdef __DREAMCAST__
+#define MAX_VIS_EFFECTS 1000
+#else
 #define MAX_VIS_EFFECTS 5000
+#endif
 
 // types
 #define VIS_NONE 0

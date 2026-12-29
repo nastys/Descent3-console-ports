@@ -88,6 +88,7 @@
 
 #include <cstdlib>
 
+#include "split_screen.h"
 #include "object_lighting.h"
 #include "object.h"
 #include "lighting.h"
@@ -493,6 +494,11 @@ void ClearObjectLightmaps(object *obj) {
       }
       obj->lm_object.num_faces[Mnum] = 0;
     }
+#ifdef __DREAMCAST__
+    mem_free(obj->lm_object.lightmap_faces);
+    obj->lm_object.lightmap_faces = nullptr;
+    obj->lm_object.num_faces = nullptr;
+#endif
   }
 }
 
@@ -527,6 +533,12 @@ void SetupObjectLightmapMemory(object *obj) {
 
   ASSERT(pm->n_models < MAX_SUBOBJECTS);
   int uv2size = 0;
+#ifdef __DREAMCAST__
+  obj->lm_object.lightmap_faces = static_cast<lightmap_object_face **>(
+      mem_malloc(pm->n_models * (sizeof(lightmap_object_face *) + sizeof(int16_t))));
+  ASSERT(obj->lm_object.lightmap_faces);
+  obj->lm_object.num_faces = reinterpret_cast<int16_t *>(obj->lm_object.lightmap_faces + pm->n_models);
+#endif
 
   for (Mnum = 0; Mnum < pm->n_models; Mnum++) {
     if (IsNonRenderableSubmodel(pm, Mnum)) {
@@ -550,7 +562,11 @@ void SetupObjectLightmapMemory(object *obj) {
     }
   }
   if (uv2size) {
+#ifdef __DREAMCAST__
+    packed_fraction *uvblock = mem_rmalloc<packed_fraction>(2 * uv2size);
+#else
     float *uvblock = (float *)mem_malloc(2 * uv2size * sizeof(float));
+#endif
 
     for (Mnum = 0; Mnum < pm->n_models; Mnum++) {
       if (!IsNonRenderableSubmodel(pm, Mnum)) {
@@ -569,6 +585,7 @@ void SetupObjectLightmapMemory(object *obj) {
 
 //	makes the an object cloaked
 void MakeObjectInvisible(object *obj, float time, float fade_time, bool no_hud_message) {
+  AsPlayer as(obj);
   if (obj->effect_info) {
     obj->effect_info->cloak_time = time;
     obj->effect_info->type_flags |= EF_FADING_OUT;
@@ -595,6 +612,7 @@ void MakeObjectInvisible(object *obj, float time, float fade_time, bool no_hud_m
 
 //	makes an object visbile
 void MakeObjectVisible(object *obj) {
+  AsPlayer as(obj);
   if (obj->effect_info) {
     //	Play sound maybe.
     obj->effect_info->type_flags &= ~EF_CLOAKED;
