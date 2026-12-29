@@ -1979,6 +1979,19 @@ void DrawStars(matrix *vorient) {
     tempvec = Terrain_sky.star_vectors[i];
     vm_MatrixMulVector(&starpnt.p3_vec, &tempvec, vorient);
     starpnt.p3_flags = PF_RGBA;
+#ifdef __DREAMCAST__
+    // Most are out of sight, and so is the line if both of its ends are beyond the same side
+    {
+      const vector &now = starpnt.p3_vec, &last = Rendering_main_view ? Last_frame_stars[i] : now;
+      if ((now.z() < 0 && last.z() < 0) || (now.x() > now.z() && last.x() > last.z()) ||
+          (now.x() < -now.z() && last.x() < -last.z()) || (now.y() > now.z() && last.y() > last.z()) ||
+          (now.y() < -now.z() && last.y() < -last.z())) {
+        if (Rendering_main_view)
+          Last_frame_stars[i] = now;
+        continue;
+      }
+    }
+#endif
     // Get streaking line from last frame
     if (Rendering_main_view) {
       streak_vec = Last_frame_stars[i] - starpnt.p3_vec;

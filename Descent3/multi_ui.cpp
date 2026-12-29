@@ -444,6 +444,36 @@ bool DC_ChangePlayerName() {
 }
 #endif
 
+#ifdef __DREAMCAST__
+constexpr int UID_SPLIT = 0x40, UID_NETWORK = 0x41;
+
+static int ChooseSplitOrNetwork() {
+  newuiTiledWindow window;
+  window.Create(TXT_MULTIPLAYER, 0, 0, 320, 224);
+  newuiSheet *sheet = window.GetSheet();
+  const char *const lines[] = {"Split the screen for two players,", "or play over the network?", "",
+                               "With a split screen:", "Ports A and C control player 1", "Ports B and D control player 2"};
+  for (size_t i = 0; i < std::size(lines); i++) {
+    if (!*lines[i])
+      continue;
+    sheet->NewGroup(nullptr, 0, 12 * i);
+    sheet->AddText("%s", lines[i]);
+  }
+  sheet->NewGroup(nullptr, 55, 90);
+  sheet->AddLongButton("Split screen", UID_SPLIT);
+  sheet->AddLongButton("Network", UID_NETWORK);
+  sheet->AddLongButton(TXT_CANCEL, UID_CANCEL);
+  window.Open();
+  int choice;
+  do {
+    choice = window.DoUI();
+  } while (choice != UID_SPLIT && choice != UID_NETWORK && choice != UID_CANCEL && choice != NEWUIRES_FORCEQUIT);
+  window.Close();
+  window.Destroy();
+  return choice == NEWUIRES_FORCEQUIT ? UID_CANCEL : choice;
+}
+#endif
+
 int MainMultiplayerMenu() {
 
   LOG_INFO << "Entering MainMultiplayerMenu()";
@@ -480,11 +510,10 @@ int MainMultiplayerMenu() {
   // There is just one way to connect
   MultiDLLGameStarting = 0;
   SetScreenMode(SM_MENU);
-  const int choice = DoMessageBoxAdvanced(TXT_MULTIPLAYER, "Split the screen for two players, or play over the network?", "Split", KEY_S, "Network",
-                                          KEY_N, TXT_CANCEL, KEY_ESC, nullptr);
-  if (choice != 0 && choice != 1)
+  const int choice = ChooseSplitOrNetwork();
+  if (choice == UID_CANCEL)
     return 0;
-  DC_Only_this_console = choice == 0;
+  DC_Only_this_console = choice == UID_SPLIT;
   if (!DC_Only_this_console && !StartNetwork())
     return 0;
   if (!DC_Only_this_console && strcmp(DC_PlayerName(), CONSOLE_PILOT_NAME) == 0)

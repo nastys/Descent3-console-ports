@@ -98,7 +98,8 @@ static struct mses_state {
   int x, y, cx, cy;         // current x,y,z in absolute mouse coords
   float dx, dy;             
   int btn_mask;
-} DDIO_mouse_state;
+} DDIO_mouse_states[DDIO_SEATS];
+#define DDIO_mouse_state DDIO_mouse_states[DDIO_SEAT]
 
 struct t_mse_button_info {
   bool is_down[N_MSEBTNS];
@@ -113,8 +114,10 @@ struct t_mse_event {
   int16_t state;
 };
 
-static t_mse_button_info DIM_buttons;
-static tQueue<t_mse_event, 16> MB_queue;
+static t_mse_button_info DIM_buttons_of_seat[DDIO_SEATS];
+#define DIM_buttons DIM_buttons_of_seat[DDIO_SEAT]
+static tQueue<t_mse_event, 16> MB_queues[DDIO_SEATS];
+#define MB_queue MB_queues[DDIO_SEAT]
 static int Mouse_mode = MOUSE_STANDARD_MODE;
 
 //	---------------------------------------------------------------------------

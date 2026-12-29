@@ -55,17 +55,38 @@ bool DC_ControllerIsForMap = false;
 int DC_Current_pad = 0;
 bool DC_Controllers_by_port = false;
 
-maple_device_t *DC_Controller(int pad) {
-  if (!DC_Controllers_by_port && pad == 0)
-    return maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-  const auto in_port = [](int port) {
-    maple_device_t *dev = maple_enum_dev(port, 0);
-    return dev && (dev->info.functions & MAPLE_FUNC_CONTROLLER) ? dev : nullptr;
-  };
-  // Until there is a second player, the one in port B is only theirs if the first player doesn't use it
-  if (!DC_Controllers_by_port && !in_port(0))
-    return nullptr;
-  return in_port(pad);
+namespace {
+
+constexpr int FIRST_PORTS = 0b0101, SECOND_PORTS = 0b1010, ALL_PORTS = 0b1111; // as bits, port A is the lowest
+
+// The one after the first "number" devices with that function in those ports, or null
+maple_device_t *DeviceInPorts(int ports, uint32_t function, int number) {
+  for (int port = 0; port < MAPLE_PORT_COUNT; port++) {
+    maple_device_t *dev = (ports & (1 << port)) ? maple_enum_dev(port, 0) : nullptr;
+    if (dev && (dev->info.functions & function) && number-- == 0)
+      return dev;
+  }
+  return nullptr;
+}
+
+// A keyboard or mouse. Until there is a second player, all of them are for the first one.
+maple_device_t *Device(int pad, uint32_t function, int number) {
+  if (!DC_Controllers_by_port)
+    return pad == 0 ? DeviceInPorts(ALL_PORTS, function, number) : nullptr;
+  return DeviceInPorts(pad ? SECOND_PORTS : FIRST_PORTS, function, number);
+}
+
+} // namespace
+
+maple_device_t *DC_Controller(int pad, int number) {
+  // Until there is a second player, those in their ports are only theirs if the first player has another one
+  if (!DC_Controllers_by_port && !DeviceInPorts(FIRST_PORTS, MAPLE_FUNC_CONTROLLER, 0))
+    return pad == 0 && number == 0 ? DeviceInPorts(ALL_PORTS, MAPLE_FUNC_CONTROLLER, 0) : nullptr;
+  return DeviceInPorts(pad ? SECOND_PORTS : FIRST_PORTS, MAPLE_FUNC_CONTROLLER, number);
+}
+
+bool DC_HasInput(int pad) {
+  return DC_Controller(pad, 0) || Device(pad, MAPLE_FUNC_KEYBOARD, 0) || Device(pad, MAPLE_FUNC_MOUSE, 0);
 }
 
 // Menus only show a pointer once there is a mouse that has moved
@@ -115,7 +136,7 @@ const char *SDL_GetBasePath() {
 
 namespace {
 
-constexpr int QUEUE_SIZE = 64;
+constexpr int QUEUE_SIZE = 128;
 
 SDL_Event Event_queue[QUEUE_SIZE];
 unsigned Queue_head = 0, Queue_tail = 0;
@@ -125,28 +146,31 @@ void PushEvent(const SDL_Event &e) {
     Event_queue[Queue_tail++ % QUEUE_SIZE] = e;
 }
 
-void PushKey(SDL_Keycode key, bool down, uint16_t mod) {
+void PushKey(SDL_Keycode key, bool down, uint16_t mod, int pad = 0) {
   SDL_Event e{};
   e.key.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+  e.key.which = pad;
   e.key.key = key;
   e.key.mod = mod;
   e.key.down = down;
   PushEvent(e);
 }
 
-void PushMouseButton(uint8_t button, bool down) {
+void PushMouseButton(uint8_t button, bool down, int pad) {
   SDL_Event e{};
   e.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+  e.button.which = pad;
   e.button.button = button;
   e.button.down = down;
   PushEvent(e);
 }
 
-void PushMotion(float dx, float dy) {
+void PushMotion(float dx, float dy, int pad) {
   if (dx == 0 && dy == 0)
     return;
   SDL_Event e{};
   e.motion.type = SDL_EVENT_MOUSE_MOTION;
+  e.motion.which = pad;
   e.motion.xrel = dx;
   e.motion.yrel = dy;
   PushEvent(e);
@@ -183,80 +207,102 @@ SDL_Keycode KeycodeFromUsb(int usb) {
 // What the devices have reported since the last frame. The game looks once per frame, and a quick press can be over before a
 // slow one is. A mouse only tells how far it moved since it was last asked.
 struct SeenInput {
-  uint32_t pad_buttons[2], mouse_buttons;
+  uint32_t pad_buttons, mouse_buttons;
   int mouse_x, mouse_y, wheel;
   uint8_t mods;
   bool keys[256];
 };
-SeenInput Seen; // changed in an interrupt
+SeenInput Seen[2]; // for each player, changed in an interrupt
 
-template <class T> T *DeviceState(uint32_t function, int number = 0) {
-  const maple_device_t *dev = maple_enum_type(number, function);
-  return dev && dev->valid ? static_cast<T *>(dev->status) : nullptr;
+template <class T> const T *StateOf(maple_device_t *dev) {
+  return dev->valid ? static_cast<const T *>(dev->status) : nullptr;
 }
 
 // Runs in an interrupt, 60 times a second
 void NoteInput(uint32_t, void *) {
-  for (int i = 0; i < 2; i++) {
-    const maple_device_t *dev = DC_Controller(i);
-    if (dev && dev->valid)
-      Seen.pad_buttons[i] |= static_cast<const cont_state_t *>(dev->status)->buttons;
-  }
-  if (auto *mouse = DeviceState<mouse_state_t>(MAPLE_FUNC_MOUSE)) {
-    Seen.mouse_buttons |= mouse->buttons;
-    Seen.mouse_x += std::exchange(mouse->dx, 0); // so it isn't counted again if the next answer is late
-    Seen.mouse_y += std::exchange(mouse->dy, 0);
-    Seen.wheel += std::exchange(mouse->dz, 0);
-  }
-  if (auto *keyboard = DeviceState<kbd_state_t>(MAPLE_FUNC_KEYBOARD)) {
-    Seen.mods |= keyboard->cond.modifiers.raw;
-    for (const auto key : keyboard->cond.keys)
-      Seen.keys[static_cast<uint8_t>(key)] = true;
-  }
-}
-
-SeenInput TakeSeenInput() {
-  static const vblhnd_t *const handler = vblank_handler_add(NoteInput, nullptr);
-  (void)handler;
-  const int irqs = irq_disable();
-  const SeenInput seen = std::exchange(Seen, {});
-  irq_restore(irqs);
-  return seen;
-}
-
-void PollKeyboard(const SeenInput &seen) {
-  static bool was_down[0x68];
-  static uint8_t old_mods = 0;
-  maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
-  const kbd_state_t *state = dev ? kbd_get_state(dev) : nullptr;
-
-  const uint8_t mods = seen.mods | (state ? state->cond.modifiers.raw : 0);
-  const uint16_t sdl_mods = ((mods & 0x11) ? SDL_KMOD_CTRL : 0) | ((mods & 0x44) ? SDL_KMOD_ALT : 0);
-  // The modifier bits are in the same order as the USB scancodes from 0xe0.
-  for (int i = 0; i < 8; i++) {
-    if ((mods ^ old_mods) & (1 << i))
-      PushKey(SDLK_LCTRL + i, mods & (1 << i), sdl_mods);
-  }
-  old_mods = mods;
-
-  for (int key = 0x04; key < 0x68; key++) {
-    const bool down = seen.keys[key] || (state && state->key_states[key].is_down);
-    if (down != was_down[key]) {
-      was_down[key] = down;
-      PushKey(KeycodeFromUsb(key), down, sdl_mods);
+  for (int pad = 0; pad < 2; pad++) {
+    SeenInput &seen = Seen[pad];
+    for (int n = 0; maple_device_t *dev = DC_Controller(pad, n); n++) {
+      if (const auto *state = StateOf<cont_state_t>(dev))
+        seen.pad_buttons |= state->buttons;
+    }
+    for (int n = 0; maple_device_t *dev = Device(pad, MAPLE_FUNC_MOUSE, n); n++) {
+      if (!dev->valid)
+        continue;
+      auto *mouse = static_cast<mouse_state_t *>(dev->status);
+      seen.mouse_buttons |= mouse->buttons;
+      seen.mouse_x += std::exchange(mouse->dx, 0); // so it isn't counted again if the next answer is late
+      seen.mouse_y += std::exchange(mouse->dy, 0);
+      seen.wheel += std::exchange(mouse->dz, 0);
+    }
+    for (int n = 0; maple_device_t *dev = Device(pad, MAPLE_FUNC_KEYBOARD, n); n++) {
+      const auto *keyboard = StateOf<kbd_state_t>(dev);
+      if (!keyboard)
+        continue;
+      seen.mods |= keyboard->cond.modifiers.raw;
+      for (const auto key : keyboard->cond.keys)
+        seen.keys[static_cast<uint8_t>(key)] = true;
     }
   }
 }
 
-void PollMouse(const SeenInput &seen) {
-  static uint32_t old_buttons = 0;
-  const auto *state = DeviceState<const mouse_state_t>(MAPLE_FUNC_MOUSE);
-  const uint32_t buttons = seen.mouse_buttons | (state ? state->buttons : 0);
-  Mouse_moved = Mouse_moved || seen.mouse_x || seen.mouse_y;
-  PushMotion(seen.mouse_x, seen.mouse_y);
+SeenInput TakeSeenInput(int pad) {
+  static const vblhnd_t *const handler = vblank_handler_add(NoteInput, nullptr);
+  (void)handler;
+  const int irqs = irq_disable();
+  const SeenInput seen = std::exchange(Seen[pad], {});
+  irq_restore(irqs);
+  return seen;
+}
+
+void PollKeyboard(int pad, const SeenInput &seen) {
+  static bool was_down_of[2][0x68];
+  static uint8_t old_mods_of[2];
+  bool(&was_down)[0x68] = was_down_of[pad];
+  uint8_t &old_mods = old_mods_of[pad];
+
+  uint8_t mods = seen.mods;
+  bool keys[0x68];
+  std::copy_n(seen.keys, std::size(keys), keys);
+  for (int n = 0; maple_device_t *dev = Device(pad, MAPLE_FUNC_KEYBOARD, n); n++) {
+    const kbd_state_t *state = kbd_get_state(dev);
+    if (!state)
+      continue;
+    mods |= state->cond.modifiers.raw;
+    for (size_t key = 0; key < std::size(keys); key++)
+      keys[key] |= state->key_states[key].is_down;
+  }
+  const uint16_t sdl_mods = ((mods & 0x11) ? SDL_KMOD_CTRL : 0) | ((mods & 0x44) ? SDL_KMOD_ALT : 0);
+  // The modifier bits are in the same order as the USB scancodes from 0xe0.
+  for (int i = 0; i < 8; i++) {
+    if ((mods ^ old_mods) & (1 << i))
+      PushKey(SDLK_LCTRL + i, mods & (1 << i), sdl_mods, pad);
+  }
+  old_mods = mods;
+
+  for (int key = 0x04; key < 0x68; key++) {
+    if (keys[key] != was_down[key]) {
+      was_down[key] = keys[key];
+      PushKey(KeycodeFromUsb(key), keys[key], sdl_mods, pad);
+    }
+  }
+}
+
+void PollMouse(int pad, const SeenInput &seen) {
+  static uint32_t old_buttons_of[2];
+  uint32_t &old_buttons = old_buttons_of[pad];
+  uint32_t buttons = seen.mouse_buttons;
+  for (int n = 0; maple_device_t *dev = Device(pad, MAPLE_FUNC_MOUSE, n); n++) {
+    if (const auto *state = StateOf<mouse_state_t>(dev))
+      buttons |= state->buttons;
+  }
+  if (pad == 0)
+    Mouse_moved = Mouse_moved || seen.mouse_x || seen.mouse_y;
+  PushMotion(seen.mouse_x, seen.mouse_y, pad);
   if (seen.wheel) {
     SDL_Event e{};
     e.wheel.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.which = pad;
     e.wheel.y = -seen.wheel;
     PushEvent(e);
   }
@@ -264,14 +310,28 @@ void PollMouse(const SeenInput &seen) {
       {MOUSE_LEFTBUTTON, 1}, {MOUSE_RIGHTBUTTON, 2}, {MOUSE_MIDDLEBUTTON, 3}, {MOUSE_SIDEBUTTON, 4}};
   for (const auto &m : map) {
     if ((buttons ^ old_buttons) & m.mask)
-      PushMouseButton(m.button, buttons & m.mask);
+      PushMouseButton(m.button, buttons & m.mask, pad);
   }
   old_buttons = buttons;
 }
 
-const cont_state_t *PadState(int pad) {
-  maple_device_t *dev = DC_Controller(pad);
-  return dev ? static_cast<const cont_state_t *>(maple_dev_status(dev)) : nullptr;
+// All controllers of a player as one. Of two sticks, the one that is held further counts.
+cont_state_t PadState(int pad) {
+  cont_state_t all = {};
+  const auto further = [](int a, int b) { return std::abs(a) >= std::abs(b) ? a : b; };
+  for (int n = 0; maple_device_t *dev = DC_Controller(pad, n); n++) {
+    const auto *state = static_cast<const cont_state_t *>(maple_dev_status(dev));
+    if (!state)
+      continue;
+    all.buttons |= state->buttons;
+    all.ltrig = std::max(all.ltrig, state->ltrig);
+    all.rtrig = std::max(all.rtrig, state->rtrig);
+    all.joyx = further(all.joyx, state->joyx);
+    all.joyy = further(all.joyy, state->joyy);
+    all.joy2x = further(all.joy2x, state->joy2x);
+    all.joy2y = further(all.joy2y, state->joy2y);
+  }
+  return all;
 }
 
 bool PadDrivesMenus() { return DC_ControllerDrivesMenus && DC_ControllerDrivesMenus(); }
@@ -370,13 +430,13 @@ uint32_t FilterStart(uint32_t buttons, bool menus, bool start_sent) {
   return menus && !used ? buttons | CONT_START : buttons;
 }
 
-// Lets the first controller work the menus, which are made for a mouse and keyboard. The stick does what the D-pad does.
+// Lets the controllers of the first player work the menus, which are made for a mouse and keyboard. The stick does what the D-pad does.
 void PollMenuPad(const SeenInput &seen) {
   static uint32_t held = 0; // buttons for which a press has been sent
-  const cont_state_t *state = PadState(0);
+  const cont_state_t state = PadState(0);
   const bool menus = PadDrivesMenus();
-  const uint32_t buttons = FilterStart(seen.pad_buttons[0] | (state ? state->buttons : 0), menus, held & CONT_START);
-  const int triggers[2] = {state ? state->ltrig : 0, state ? state->rtrig : 0};
+  const uint32_t buttons = FilterStart(seen.pad_buttons | state.buttons, menus, held & CONT_START);
+  const int triggers[2] = {state.ltrig, state.rtrig};
   PollCombos(0, buttons, triggers, menus);
 
   // With Y, Start opens the menu of the Guide-Bot
@@ -395,8 +455,8 @@ void PollMenuPad(const SeenInput &seen) {
   uint32_t menu_buttons = buttons;
   if (DC_ControllerIsForMap)
     menu_buttons &= ~(CONT_DPAD_UP | CONT_DPAD_DOWN | CONT_DPAD_LEFT | CONT_DPAD_RIGHT);
-  else if (state)
-    menu_buttons |= StickAsPad(state->joyx, state->joyy);
+  else
+    menu_buttons |= StickAsPad(state.joyx, state.joyy);
 
   static const struct { uint32_t mask; SDL_Keycode key, map_key; } keys[] = {
       {CONT_DPAD_UP, SDLK_UP, 0},       {CONT_DPAD_DOWN, SDLK_DOWN, 0},   {CONT_DPAD_LEFT, SDLK_LEFT, 0},
@@ -429,13 +489,13 @@ void PollMenuPad(const SeenInput &seen) {
 bool Second_start = false;
 
 void PollSecondPad(const SeenInput &seen) {
-  const cont_state_t *state = PadState(1);
-  const uint32_t buttons = seen.pad_buttons[1] | (state ? state->buttons : 0);
+  const cont_state_t state = PadState(1);
+  const uint32_t buttons = seen.pad_buttons | state.buttons;
   static bool was_down = false;
   const bool down = buttons & CONT_START;
   Second_start = Second_start || (down && !was_down);
   was_down = down;
-  PollCombos(1, buttons, {state ? state->ltrig : 0, state ? state->rtrig : 0}, false);
+  PollCombos(1, buttons, {state.ltrig, state.rtrig}, false);
 }
 
 } // namespace
@@ -455,11 +515,15 @@ bool SDL_PollEvent(SDL_Event *event) {
       return false;
     }
     polled = true;
-    const SeenInput seen = TakeSeenInput();
-    PollKeyboard(seen);
-    PollMouse(seen);
-    PollMenuPad(seen);
-    PollSecondPad(seen);
+    for (int pad = 0; pad < 2; pad++) {
+      const SeenInput seen = TakeSeenInput(pad);
+      PollKeyboard(pad, seen);
+      PollMouse(pad, seen);
+      if (pad == 0)
+        PollMenuPad(seen);
+      else
+        PollSecondPad(seen);
+    }
     if (Queue_head == Queue_tail) {
       polled = false;
       return false;
@@ -471,7 +535,7 @@ bool SDL_PollEvent(SDL_Event *event) {
 
 // Joysticks. Six axes: stick X/Y, triggers combined, second stick X/Y, unused. The D-pad is the hat.
 
-// The game only gets one, which is the controller of whoever is being played as.
+// The game only gets one, which is the controllers of whoever is being played as.
 
 struct SDL_Joystick {};
 static SDL_Joystick Joystick;
@@ -489,28 +553,28 @@ int SDL_GetNumJoystickButtons(SDL_Joystick *) { return 17; }
 int SDL_GetNumJoystickHats(SDL_Joystick *) { return 1; }
 
 int16_t SDL_GetJoystickAxis(SDL_Joystick *, int axis) {
-  const cont_state_t *s = PadState(DC_Current_pad);
+  const cont_state_t s = PadState(DC_Current_pad);
   const auto &combo = Combos[DC_Current_pad];
-  if (!s || (DC_Current_pad == 0 && PadDrivesMenus()))
+  if (DC_Current_pad == 0 && PadDrivesMenus())
     return 0;
-  const int ltrig = combo.trigger_used[0] ? 0 : s->ltrig;
-  const int rtrig = combo.trigger_used[1] ? 0 : s->rtrig;
+  const int ltrig = combo.trigger_used[0] ? 0 : s.ltrig;
+  const int rtrig = combo.trigger_used[1] ? 0 : s.rtrig;
   int v = 0;
   switch (axis) {
-  case 0: v = s->joyx * 256; break;
-  case 1: v = s->joyy * 256; break;
+  case 0: v = s.joyx * 256; break;
+  case 1: v = s.joyy * 256; break;
   case 2: v = (ltrig - rtrig) * 128; break;
-  case 3: v = s->joy2x * 256; break;
-  case 4: v = s->joy2y * 256; break;
+  case 3: v = s.joy2x * 256; break;
+  case 4: v = s.joy2y * 256; break;
   }
   return std::clamp(v, -32768, 32767);
 }
 
 bool SDL_GetJoystickButton(SDL_Joystick *, int button) {
   static const uint32_t masks[] = {CONT_A, CONT_B, CONT_X, CONT_Y, CONT_C, CONT_Z, CONT_D};
-  const cont_state_t *s = PadState(DC_Current_pad);
+  const cont_state_t s = PadState(DC_Current_pad);
   const auto &combo = Combos[DC_Current_pad];
-  if (!s || (DC_Current_pad == 0 && PadDrivesMenus()))
+  if (DC_Current_pad == 0 && PadDrivesMenus())
     return false;
   // Y with these, and then Y held
   static const uint32_t with_y[] = {CONT_A,          CONT_B,        CONT_X,        CONT_DPAD_LEFT,
@@ -527,15 +591,15 @@ bool SDL_GetJoystickButton(SDL_Joystick *, int button) {
   if (button == 16)
     return combo.y_down && now - combo.y_time >= TAP_MS;
   // The triggers are buttons too, for firing
-  return button == 7 ? s->ltrig > 64 : button == 8 ? s->rtrig > 64 : false;
+  return button == 7 ? s.ltrig > 64 : button == 8 ? s.rtrig > 64 : false;
 }
 
 Uint8 SDL_GetJoystickHat(SDL_Joystick *, int) {
-  const cont_state_t *s = PadState(DC_Current_pad);
+  const cont_state_t s = PadState(DC_Current_pad);
   const auto &combo = Combos[DC_Current_pad];
-  if (!s || (DC_Current_pad == 0 && PadDrivesMenus()))
+  if (DC_Current_pad == 0 && PadDrivesMenus())
     return SDL_HAT_CENTERED;
-  const uint32_t buttons = (DC_Current_pad == 1 || !DC_ControllerIsForMap) ? combo.plain : s->buttons;
+  const uint32_t buttons = (DC_Current_pad == 1 || !DC_ControllerIsForMap) ? combo.plain : s.buttons;
   return ((buttons & CONT_DPAD_UP) ? SDL_HAT_UP : 0) | ((buttons & CONT_DPAD_RIGHT) ? SDL_HAT_RIGHT : 0) |
          ((buttons & CONT_DPAD_DOWN) ? SDL_HAT_DOWN : 0) | ((buttons & CONT_DPAD_LEFT) ? SDL_HAT_LEFT : 0);
 }

@@ -99,7 +99,7 @@ if(DC_DEMO_INSTALLER)
   set(DEMO_DIR "${CMAKE_BINARY_DIR}/demo")
   add_custom_target(demo_cdi
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/demo_data.py" "${DC_DEMO_INSTALLER}" "${DEMO_DIR}/data"
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/make_disc.sh" "${CMAKE_BINARY_DIR}" "${DEMO_DIR}/disc" "${DEMO_DIR}/data"
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/make_disc.sh" "${CMAKE_BINARY_DIR}" "${DEMO_DIR}/disc" "${DEMO_DIR}/data"
     COMMAND ${CMAKE_COMMAND} -E rename "${DEMO_DIR}/disc/cdr/descent3.cdi" "${DEMO_DIR}/descent3-demo.cdi"
     COMMENT "Making the demo for a CD-R"
     USES_TERMINAL

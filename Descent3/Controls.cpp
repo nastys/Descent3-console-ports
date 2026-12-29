@@ -455,7 +455,7 @@ static float Control_interval_time = 0.0f;
 static float Control_current_time;
 // static float Control_frametime;
 
-static tSensitivity Key_ramp;
+static tSensitivity Key_ramps[2]; // the second one is for the second player at the console
 
 //	PROTOTYPES
 
@@ -623,8 +623,8 @@ static inline float ramp_control_value(float val, float limit, float &ramp_state
   return ramp_state;
 }
 
-// The second player at the console has no keyboard, and isn't in the menus of the first one
-static bool OnlyController() {
+// The second player at the console isn't in the menus of the first one, and doesn't type their messages
+static bool ForSecondPlayer() {
 #ifdef __DREAMCAST__
   return PlayingAsSecond();
 #else
@@ -676,12 +676,7 @@ void InitControls() {
 
   //	start controller time.
   Control_current_time = Control_interval_time = timer_GetTime();
-  Key_ramp.op = Key_ramp.p = 0.0f;
-  Key_ramp.ob = Key_ramp.b = 0.0f;
-  Key_ramp.oh = Key_ramp.h = 0.0f;
-  Key_ramp.ox = Key_ramp.x = 0.0f;
-  Key_ramp.oy = Key_ramp.y = 0.0f;
-  Key_ramp.oz = Key_ramp.z = 0.0f;
+  Key_ramps[0] = Key_ramps[1] = {};
 
   //	Initialize preemptive controller system for non-positonal data.
   LOG_INFO << "Initialized control system.";
@@ -840,11 +835,11 @@ void DoMovement(game_controls *controls) {
   controls->afterburn_thrust = 0.0f;
 
   //	only read controls in game interface mode.
-  if (Game_interface_mode != GAME_INTERFACE && !OnlyController())
+  if (Game_interface_mode != GAME_INTERFACE && !ForSecondPlayer())
     return;
 
   // keyboard (always do this first.)
-  if (!Doing_input_message && !OnlyController())
+  if (!Doing_input_message || ForSecondPlayer())
     DoKeyboardMovement(controls);
 
   // controller
@@ -884,6 +879,7 @@ void DoMovement(game_controls *controls) {
 }
 
 void DoKeyboardMovement(game_controls *controls) {
+  tSensitivity &Key_ramp = Key_ramps[ForSecondPlayer()];
   float dx, dy, dz, dp, dh, db, d_afterburn;
   ct_packet key_x1, key_x0, key_y1, key_y0, key_z1, key_z0;
   ct_packet key_p1, key_p0, key_h1, key_h0, key_b1, key_b0;
@@ -1072,11 +1068,11 @@ void DoWeapons(game_controls *controls) {
   controls->fire_flare_down_count = 0;
 
   //	only read controls in game interface mode.
-  if (Game_interface_mode != GAME_INTERFACE && !OnlyController())
+  if (Game_interface_mode != GAME_INTERFACE && !ForSecondPlayer())
     return;
 
   //	Reads in values to Controls structure
-  if (!Doing_input_message && !OnlyController())
+  if (!Doing_input_message || ForSecondPlayer())
     DoKeyboardWeapons(controls);
 
   DoControllerWeapons(controls);
@@ -1114,7 +1110,7 @@ void DoKeyboardWeapons(game_controls *controls) {
   controls->fire_flare_down_count = fire_flare_key_count.value;
 
   // automap
-  if (automap_key.value) {
+  if (automap_key.value && !ForSecondPlayer()) {
     Game_interface_mode = GAME_TELCOM_AUTOMAP;
   }
 
@@ -1160,7 +1156,7 @@ void DoControllerWeapons(game_controls *controls) {
     controls->fire_flare_down_count = (int)fire_flare_count.value;
 
   // automap
-  if (automap_key.value) {
+  if (automap_key.value && !ForSecondPlayer()) {
     Game_interface_mode = GAME_TELCOM_AUTOMAP;
   }
 
@@ -1178,7 +1174,7 @@ void DoMisc(game_controls *controls) {
   controls->rearview_down_count = 0;
   controls->rearview_down_state = false;
 
-  if (!Doing_input_message && !OnlyController())
+  if (!Doing_input_message || ForSecondPlayer())
     DoKeyboardMisc(controls);
   DoControllerMisc(controls);
 

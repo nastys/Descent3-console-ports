@@ -405,6 +405,68 @@ void Terrain_start_frame(vector *eye, matrix *view_orient) {
 
 int LodSortingFunction(const terrain_render_info *a, terrain_render_info *b) { return a->lod - b->lod; }
 
+extern float Far_clip_z; // of the renderer
+extern uint8_t Clip_custom;
+
+// As g3_CodePoint(), which can't be inlined
+static inline uint8_t CodeNodePoint(g3Point *p) {
+  if (Clip_custom)
+    return g3_CodePoint(p);
+  const float x = p->p3_vec.x(), y = p->p3_vec.y(), z = p->p3_vec.z();
+  return p->p3_codes = (x > z) * CC_OFF_RIGHT | (y > z) * CC_OFF_TOP | (x < -z) * CC_OFF_LEFT | (y < -z) * CC_OFF_BOT |
+                       (z < 0) * CC_BEHIND | (z > Far_clip_z) * CC_OFF_FAR;
+}
+
+#ifdef __DREAMCAST__
+// Whether hills hide the parts of the quadtree, from the last few times. That rarely changes at once and takes long to find out.
+constexpr int HILL_LEVEL = 3;       // the parts of 32 x 32 cells
+constexpr int HILL_LEVELS = 4;      // down to 4 x 4
+constexpr int HILL_NODES = 64 + 256 + 1024 + 4096;
+constexpr int HILL_HISTORY = 16;    // a power of 2
+static uint16_t Hill_known[HILL_NODES]; // when it was found out, and if it is hidden in the lowest bit
+static uint16_t Hill_time = HILL_HISTORY;
+static struct {
+  vector eye;
+  bool outside;
+} Hill_views[HILL_HISTORY];
+static uint16_t Hill_view_near[2]; // those which are close enough to the current one, by their age, to trust that something is seen or hidden
+
+static void StartHillTests(const vector &eye, bool outside) {
+  // To draw what has just gone out of sight does no harm
+  constexpr float SEEN_DISTANCE = 40.0f, HIDDEN_DISTANCE = 8.0f;
+  Hill_time = (Hill_time + 1) & 0x7FFF;
+  Hill_views[Hill_time % HILL_HISTORY] = {eye, outside};
+  Hill_view_near[0] = Hill_view_near[1] = 0;
+  for (int age = 0; age < HILL_HISTORY; age++) {
+    const auto &view = Hill_views[(Hill_time - age) % HILL_HISTORY];
+    const vector moved = view.eye - eye;
+    const float distance = vm_Dot3Product(moved, moved);
+    if (view.outside == outside) {
+      Hill_view_near[0] |= (distance < SEEN_DISTANCE * SEEN_DISTANCE) << age;
+      Hill_view_near[1] |= (distance < HIDDEN_DISTANCE * HIDDEN_DISTANCE) << age;
+    }
+  }
+}
+
+static bool HiddenByHills(const vector &eye, bool outside, int x, int z, int size, const vector &min, const vector &max) {
+  int first = 0, level = HILL_LEVEL;
+  for (int s = 32; s > size; s >>= 1, level++)
+    first += 1 << (2 * level);
+  if (level >= HILL_LEVEL + HILL_LEVELS)
+    return DC_HiddenByTerrain(eye, outside, min, max);
+  const int col = x / size, row = z / size;
+  uint16_t &known = Hill_known[first + (row << level) + col];
+  const int age = (Hill_time - (known >> 1)) & 0x7FFF;
+  // Not all at the same time. What may come into view is looked at more often.
+  const int limit = (known & 1) ? 1 + ((col ^ row) & 1) : 8 + ((col + 2 * row) & 7);
+  if (age <= limit && (Hill_view_near[known & 1] >> age & 1))
+    return known & 1;
+  const bool hidden = DC_HiddenByTerrain(eye, outside, min, max);
+  known = Hill_time << 1 | hidden;
+  return hidden;
+}
+#endif
+
 void SortLodLevels(int count) {
   qsort(Terrain_list, count, sizeof(terrain_render_info), (int (*)(const void *, const void *))LodSortingFunction);
 }
@@ -417,6 +479,9 @@ int GetVisibleTerrain(vector *eye, matrix *view_orient) {
   TotalDepth = 0;
 
   Terrain_start_frame(eye, view_orient);
+#ifdef __DREAMCAST__
+  StartHillTests(*eye, !Terrain_from_mine);
+#endif
 
   SearchQuadTree(0, 0, TERRAIN_WIDTH, TERRAIN_DEPTH, 0, &cellcount);
 
@@ -668,7 +733,7 @@ int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount) {
       if ((fabs(pnt->p3_vec.z()) <= testdist))
         close = 1;
 
-      anded &= g3_CodePoint(pnt);
+      anded &= CodeNodePoint(pnt);
       if (Check_terrain_portal && check_portal) {
         pnt->p3_flags &= ~PF_PROJECTED;
         // Automatically flag the ones behind us as visible
@@ -691,7 +756,7 @@ int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount) {
       if ((fabs(pnt->p3_vec.z()) <= testdist))
         close = 1;
 
-      anded &= g3_CodePoint(pnt);
+      anded &= CodeNodePoint(pnt);
 
       if (Check_terrain_portal && check_portal) {
         pnt->p3_flags &= ~PF_PROJECTED;
@@ -720,7 +785,7 @@ int SearchQuadTree(int x1, int y1, int x2, int y2, int dir, int *ccount) {
         const float margin = 2.0f + std::sqrt(ex * ex + ez * ez) * 0.02f;
         const vector high = {static_cast<float>(TERRAIN_SIZE) * x2, ymax_int[0] * TERRAIN_HEIGHT_INCREMENT + margin,
                              static_cast<float>(TERRAIN_SIZE) * y2};
-        if (DC_HiddenByTerrain(*TS_View_position, !Terrain_from_mine, low, high))
+        if (HiddenByHills(*TS_View_position, !Terrain_from_mine, x1, y1, x2 - x1, low, high))
           continue;
       }
 #endif

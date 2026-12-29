@@ -66,7 +66,6 @@
 
 static float WinControllerTimer = 0.0f;
 static int64_t g_last_frame_timer_ms = -1;
-static float g_accum_frame_time = 0.0f;
 
 sdlgameController::sdlgameController(int num_funcs, ct_function *funcs) : gameController(num_funcs, funcs) {
   enum_controllers();
@@ -78,7 +77,7 @@ sdlgameController::sdlgameController(int num_funcs, ct_function *funcs) : gameCo
   m_frame_timer_ms = -1;
   m_frame_time = 1.0f;
   g_last_frame_timer_ms = -1;
-  g_accum_frame_time = 0.0f;
+  m_accum_frame_time = 0.0f;
 
   sdlgameController::flush();
 }
@@ -109,16 +108,16 @@ void sdlgameController::poll() {
     // don't poll this frame.
     m_frame_timer_ms = cur_frame_timer_ms;
     g_last_frame_timer_ms = cur_frame_timer_ms;
-    g_accum_frame_time = 0.0f;
+    m_accum_frame_time = 0.0f;
     return;
   }
 
   m_frame_time = ((float)(cur_frame_timer_ms - m_frame_timer_ms) / 1000.0f);
   m_frame_timer_ms = cur_frame_timer_ms;
-  g_accum_frame_time += m_frame_time;
+  m_accum_frame_time += m_frame_time;
 
-  if (g_accum_frame_time >= MOUSE_POLLING_TIME) {
-    g_accum_frame_time = 0.0f;
+  if (m_accum_frame_time >= MOUSE_POLLING_TIME) {
+    m_accum_frame_time = 0.0f;
   }
 
   for (int ctl = 0; ctl < m_NumControls; ctl++) {
@@ -791,7 +790,7 @@ void sdlgameController::extctl_getpos(int id) {
 
   joy_GetRawPos((tJoystick)id, &ji);
 
-  // if(g_accum_frame_time == 0.0f) {
+  // if(m_accum_frame_time == 0.0f) {
   m_ExtCtlStates[id].x = (int)ji.x;
   m_ExtCtlStates[id].y = (int)ji.y;
   m_ExtCtlStates[id].z = (int)ji.z;
@@ -849,7 +848,7 @@ void sdlgameController::mouse_geteval() {
     return;
   }
 
-  if (std::abs(g_accum_frame_time) > SDL_FLT_EPSILON)
+  if (std::abs(m_accum_frame_time) > SDL_FLT_EPSILON)
     return;
 
   btnmask = (unsigned)ddio_MouseGetState(&x, &y, &dx, &dy);

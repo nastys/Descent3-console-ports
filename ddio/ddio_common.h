@@ -196,11 +196,22 @@ void ddio_SetKeyboardLanguage(int language);
 // ----------------------------------------------------------------------------
 
 //	array of key states.
-extern volatile int16_t DDIO_key_down_count[];
-extern volatile uint8_t DDIO_key_state[];
-
-#define KEY_STATE(_c) DDIO_key_state[_c]
 #define DDIO_MAX_KEYS 256
+
+// Two players at a Dreamcast each have a keyboard and mouse of their own. These functions are about those of the current one.
+#ifdef __DREAMCAST__
+extern int DC_Current_pad; // 0 or 1
+#define DDIO_SEATS 2
+#define DDIO_SEAT DC_Current_pad
+#else
+#define DDIO_SEATS 1
+#define DDIO_SEAT 0
+#endif
+
+extern volatile int16_t DDIO_key_down_count[DDIO_SEATS][DDIO_MAX_KEYS];
+extern volatile uint8_t DDIO_key_state[DDIO_SEATS][DDIO_MAX_KEYS];
+
+#define KEY_STATE(_c) DDIO_key_state[DDIO_SEAT][_c]
 
 //	masks used to specify current keycode state matched with scancode
 #define KEY_SHIFTED 0x100

@@ -152,6 +152,10 @@ void ddio_Resume() {
 void ddio_Frame() {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
+#ifdef __DREAMCAST__
+    const int old_seat = DC_Current_pad;
+    DC_Current_pad = event.key.which; // whose it is. In every kind of event that is in the same place.
+#endif
     switch (event.type) {
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_KEY_DOWN:
@@ -177,6 +181,9 @@ void ddio_Frame() {
     default:
       break;
     }
+#ifdef __DREAMCAST__
+    DC_Current_pad = old_seat;
+#endif
   }
 
   ddio_InternalKeyFrame();

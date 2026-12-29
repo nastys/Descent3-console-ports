@@ -81,7 +81,8 @@ struct tLnxKeys {
   bool status = false;
 };
 
-static std::array<tLnxKeys, DDIO_MAX_KEYS> LKeys;
+static std::array<tLnxKeys, DDIO_MAX_KEYS> LKeys_of_seat[DDIO_SEATS];
+#define LKeys LKeys_of_seat[DDIO_SEAT]
 
 int sdlkey_to_ddiocode[27] = {0,     KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H,
                               KEY_I, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q,

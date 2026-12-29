@@ -2443,6 +2443,17 @@ static void CheckNetgameScreen(int last_key) {
 }
 #endif
 
+#ifdef __DREAMCAST__
+// The second player at the console only gets the keys that are about their ship. The rest are functions of the whole game.
+static void ProcessKeysOfSecondPlayer() { // while played as them
+  while (const int key = ddio_KeyInKey()) {
+    const bool selects_weapon = key >= KEY_1 && key <= KEY_0;
+    if (selects_weapon || key == KEY_SPACEBAR) // after dying
+      ProcessNormalKey(key);
+  }
+}
+#endif
+
 void DemoCheats(int key);
 // Get and handle all pending keys
 void ProcessKeys() {
@@ -2694,14 +2705,14 @@ static void DrawSplitViews() {
     if (!HUD_disabled)
       GameDrawHud();
     const bool may_respawn = (Players[Player_num].flags & PLAYER_FLAGS_DEAD) && Total_time_dead > DEATH_RESPAWN_TIME;
-    const bool no_controller = !DC_Controller(i);
+    const bool no_controller = !DC_HasInput(i);
     if (may_respawn || no_controller) {
       StartFrame(false);
       grtext_SetFont(HUD_FONT);
       grtext_SetColor(GR_RGB(0, 255, 0));
       grtext_SetAlpha(255);
       if (no_controller)
-        grtext_CenteredPrintf(0, Game_window_h / 3, "No controller in port %c", 'A' + i);
+        grtext_CenteredPrintf(0, Game_window_h / 3, "No controller in port %c or %c", 'A' + i, 'C' + i);
       else
         grtext_CenteredPrintf(0, Game_window_h - 30, "%s", TXT_SPACETOCONT);
       grtext_Flush();
@@ -3170,6 +3181,7 @@ void GameFrame(void) {
 #ifdef __DREAMCAST__
       if (SplitActive()) {
         AsPlayer as(Second_player);
+        ProcessKeysOfSecondPlayer();
         ProcessButtons();
       }
 #endif

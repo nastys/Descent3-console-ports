@@ -179,6 +179,7 @@ private:
   //	thread info.
   int64_t m_frame_timer_ms = 0;
   float m_frame_time = 0;
+  float m_accum_frame_time = 0; // each controller object needs its own, as there can be two
 
   //	note id is id value from controller in control list.
   void extctl_getpos(int id);

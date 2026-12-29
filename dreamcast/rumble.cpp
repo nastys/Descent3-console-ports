@@ -45,11 +45,8 @@ float Gain = 1.0f;
 uint64_t Busy_until[2]; // ms, for the pack of each player
 int Busy_power[2];
 
-// The one in the controller of the player
-maple_device_t *FindPack(int pad) {
-  const maple_device_t *controller = DC_Controller(pad);
-  if (!controller)
-    return nullptr;
+// The one in a controller
+maple_device_t *FindPack(const maple_device_t *controller) {
   for (int unit = 1; unit < MAPLE_UNIT_COUNT; unit++) {
     maple_device_t *dev = maple_enum_dev(controller->port, unit);
     if (dev && (dev->info.functions & MAPLE_FUNC_PURUPURU))
@@ -73,10 +70,6 @@ void Rumble(float strength, float seconds) {
   const int pad = DC_Current_pad;
   if (now < Busy_until[pad] && power <= Busy_power[pad])
     return;
-  maple_device_t *pack = FindPack(pad);
-  if (!pack)
-    return;
-
   // After every "inc" swings the power goes down by one, and there are "freq" swings a second. The pack can do 4 to 59.
   constexpr float BEST_FREQUENCY = 30;
   const int inc = std::clamp(static_cast<int>(std::lround(BEST_FREQUENCY * seconds / power)), 1, 255);
@@ -87,8 +80,14 @@ void Rumble(float strength, float seconds) {
   effect.conv = true;
   effect.freq = frequency;
   effect.inc = inc;
-  if (purupuru_rumble(pack, &effect) != MAPLE_EOK)
-    return; // it is still getting the last one
+  bool shaking = false;
+  for (int n = 0; const maple_device_t *controller = DC_Controller(pad, n); n++) {
+    maple_device_t *pack = FindPack(controller);
+    if (pack && purupuru_rumble(pack, &effect) == MAPLE_EOK)
+      shaking = true;
+  }
+  if (!shaking)
+    return; // there is none, or it is still getting the last one
   Busy_until[pad] = now + power * inc * 1000 / frequency;
   Busy_power[pad] = power;
   LOG_DEBUG.printf("Rumble: power %d, %d swings a second for %d ms", power, frequency, power * inc * 1000 / frequency);

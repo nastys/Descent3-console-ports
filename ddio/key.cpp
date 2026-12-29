@@ -141,14 +141,15 @@
 // ----------------------------------------------------------------------------
 
 static bool DDIO_key_init = 0;
-volatile uint8_t DDIO_key_state[DDIO_MAX_KEYS];
-volatile int16_t DDIO_key_down_count[DDIO_MAX_KEYS];
+volatile uint8_t DDIO_key_state[DDIO_SEATS][DDIO_MAX_KEYS];
+volatile int16_t DDIO_key_down_count[DDIO_SEATS][DDIO_MAX_KEYS];
 
 static struct DDIO_key_queue {
   uint16_t buffer[KEY_QUEUE_SIZE]; // Keyboard buffer queue
   int tail;
   int head;
-} DDIO_key_queue;
+} DDIO_key_queues[DDIO_SEATS];
+#define DDIO_key_queue DDIO_key_queues[DDIO_SEAT]
 
 // ----------------------------------------------------------------------------
 //	Common initialization
@@ -184,8 +185,8 @@ float ddio_KeyDownTime(int key) {
 
 //	return number of times a key's been down since last call.
 int ddio_KeyDownCount(int key) {
-  int count = DDIO_key_down_count[key];
-  DDIO_key_down_count[key] = 0;
+  int count = DDIO_key_down_count[DDIO_SEAT][key];
+  DDIO_key_down_count[DDIO_SEAT][key] = 0;
 
   return count;
 }
@@ -240,15 +241,15 @@ void ddio_KeyFlush() {
 
   //	flush keyboard array too
   for (i = 0; i < DDIO_MAX_KEYS; i++) {
-    DDIO_key_down_count[i] = 0;
-    DDIO_key_state[i] = 0;
+    DDIO_key_down_count[DDIO_SEAT][i] = 0;
+    DDIO_key_state[DDIO_SEAT][i] = 0;
     ddio_InternalResetKey(i);
   }
 }
 
 void ddio_KeyFlushKey(int key) {
-  DDIO_key_down_count[key] = 0;
-  DDIO_key_state[key] = 0;
+  DDIO_key_down_count[DDIO_SEAT][key] = 0;
+  DDIO_key_state[DDIO_SEAT][key] = 0;
 }
 
 int ddio_KeyInKey() {
@@ -276,17 +277,17 @@ void ddio_AddKeyToQueue(int key) {
   int keycode = key;
   int temp;
 
-  if (DDIO_key_state[KEY_LSHIFT] || DDIO_key_state[KEY_RSHIFT])
+  if (DDIO_key_state[DDIO_SEAT][KEY_LSHIFT] || DDIO_key_state[DDIO_SEAT][KEY_RSHIFT])
     keycode |= KEY_SHIFTED;
-  if (DDIO_key_state[KEY_LCTRL] || DDIO_key_state[KEY_RCTRL])
+  if (DDIO_key_state[DDIO_SEAT][KEY_LCTRL] || DDIO_key_state[DDIO_SEAT][KEY_RCTRL])
     keycode |= KEY_CTRLED;
-  if (DDIO_key_state[KEY_LALT] || DDIO_key_state[KEY_RALT])
+  if (DDIO_key_state[DDIO_SEAT][KEY_LALT] || DDIO_key_state[DDIO_SEAT][KEY_RALT])
     keycode |= KEY_ALTED;
-  if (DDIO_key_state[KEY_CMD])
+  if (DDIO_key_state[DDIO_SEAT][KEY_CMD])
     keycode |= KEY_CMD; // DAJ
 
 #ifdef _DEBUG
-  if (DDIO_key_state[KEY_DEBUG])
+  if (DDIO_key_state[DDIO_SEAT][KEY_DEBUG])
     keycode |= KEY_DEBUGGED;
 #endif
 
@@ -304,13 +305,13 @@ void ddio_AddKeyToQueue(int key) {
 //	Updates timing info for keys
 void ddio_UpdateKeyState(int key, bool isdown) {
   if (isdown) {
-    if (!DDIO_key_state[key]) {
+    if (!DDIO_key_state[DDIO_SEAT][key]) {
       ddio_AddKeyToQueue(key);
-      DDIO_key_down_count[key]++;
+      DDIO_key_down_count[DDIO_SEAT][key]++;
     }
-    DDIO_key_state[key] = 1;
+    DDIO_key_state[DDIO_SEAT][key] = 1;
   } else {
-    DDIO_key_state[key] = 0;
+    DDIO_key_state[DDIO_SEAT][key] = 0;
   }
 }
 

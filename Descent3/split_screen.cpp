@@ -238,7 +238,9 @@ void SplitCopyControls() {
     first->get_controller_function(need.id, types, &value, flags);
     second->set_controller_function(need.id, types, value, flags);
   }
-  second->mask_controllers(true, false); // the mouse and keyboard are for the first player
+  second->mask_controllers(Current_pilot.read_controller & READF_JOY, Current_pilot.read_controller & READF_MOUSE);
+  for (int axis = CT_X_AXIS; axis <= CT_Z_AXIS; axis++)
+    second->set_axis_sensitivity(ctMouseAxis, axis, first->get_axis_sensitivity(ctMouseAxis, axis));
   for (int axis = CT_X_AXIS; axis <= CT_V_AXIS; axis++)
     second->set_axis_sensitivity(ctAxis, axis, first->get_axis_sensitivity(ctAxis, axis));
   second->set_controller_deadzone(0, first->get_controller_deadzone(0));

@@ -306,8 +306,8 @@ void DC_UpdateVmuScreens() {
   last_update = now;
   blink = !blink;
 
-  // A second player has the cards in their controller
-  const maple_device_t *second = SplitActive() ? DC_Controller(1) : nullptr;
+  // A second player has the cards in ports B and D
+  const bool second = SplitActive();
   for (int i = 0; i < (second ? 2 : 1); i++) {
     AsPlayer as(i ? Second_player : NO_PLAYER);
     vmufb_t fb;
@@ -323,7 +323,7 @@ void DC_UpdateVmuScreens() {
     last_sent[i] = now;
     // This only queues the picture. While the card is busy with a file it does nothing, and the next one gets through.
     for (int n = 0; maple_device_t *dev = maple_enum_type(n, MAPLE_FUNC_LCD); n++) {
-      if (i == (second && dev->port == second->port))
+      if (i == (second ? dev->port % 2 : 0))
         vmufb_present(&fb, dev);
     }
   }

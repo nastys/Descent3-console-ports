@@ -108,11 +108,12 @@ enum SDL_EventType : uint32_t {
   SDL_EVENT_MOUSE_WHEEL,
   SDL_EVENT_JOYSTICK_BALL_MOTION = 0x601,
 };
-struct SDL_KeyboardEvent { uint32_t type; SDL_Keycode key; uint16_t mod; bool down; bool repeat; };
-struct SDL_MouseMotionEvent { uint32_t type; float xrel, yrel; };
-struct SDL_MouseButtonEvent { uint32_t type; uint8_t button; bool down; };
-struct SDL_MouseWheelEvent { uint32_t type; float x, y; };
-struct SDL_JoyBallEvent { uint32_t type; int16_t xrel, yrel; };
+// "which" is the player it is for, 0 or 1
+struct SDL_KeyboardEvent { uint32_t type; uint32_t which; SDL_Keycode key; uint16_t mod; bool down; bool repeat; };
+struct SDL_MouseMotionEvent { uint32_t type; uint32_t which; float xrel, yrel; };
+struct SDL_MouseButtonEvent { uint32_t type; uint32_t which; uint8_t button; bool down; };
+struct SDL_MouseWheelEvent { uint32_t type; uint32_t which; float x, y; };
+struct SDL_JoyBallEvent { uint32_t type; uint32_t which; int16_t xrel, yrel; };
 union SDL_Event {
   uint32_t type;
   SDL_KeyboardEvent key;
@@ -149,12 +150,14 @@ Uint8 SDL_GetJoystickHat(SDL_Joystick *stick, int hat);
 // instead of being a joystick. Set by the game.
 extern bool (*DC_ControllerDrivesMenus)();
 
-// The joystick is this controller, 0 or 1. Only the first one is ever used in menus.
+// The joystick, keyboard and mouse are those of this player, 0 or 1. Only those of the first one are ever used in menus.
 extern int DC_Current_pad;
 
-// While the screen is split, port A is for the first player and port B for the second. Otherwise the first controller in any
-// port will do, so that nobody has to think about it.
+// While the screen is split, ports A and C are for the first player and B and D for the second. Whatever is in the two ports
+// of a player works together. Otherwise everything is for the first player, except that with a controller in port A or C,
+// those in the other two are only for joining as the second player.
 extern bool DC_Controllers_by_port;
 struct maple_device;
-struct maple_device *DC_Controller(int pad); // or null
-bool DC_TakeSecondStart(); // whether Start has been pressed on the second one
+struct maple_device *DC_Controller(int pad, int number); // the controllers of a player from 0 on, or null
+bool DC_HasInput(int pad); // whether they have a controller, keyboard or mouse
+bool DC_TakeSecondStart(); // whether Start has been pressed on the controller of the second one

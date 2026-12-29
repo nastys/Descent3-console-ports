@@ -1725,8 +1725,8 @@ void ObjSetAABB(object *obj) {
 #ifdef __DREAMCAST__
 // In the largest levels, most of over a thousand objects and hundreds of robots wait somewhere far from the player. Looking
 // at each of them in every frame uses more memory than there is, so that most of it would have to be compressed and
-// decompressed all the time. If there is that little, those with nothing to do are asleep for up to 7 frames, and get the
-// time of all of these at once. Far from the player it is up to 63 frames, and those that move are asleep too. Those which
+// decompressed all the time. In smaller levels it still takes a good part of a frame. So those with nothing to do are asleep
+// for up to 7 frames, and get the time of all of these at once. Far from the player it is up to 63 frames, and those that move are asleep too. Those which
 // share a page of memory wake up together.
 static uint8_t Sleep_frames[MAX_OBJECTS]; // how many are left
 static float Slept_time[MAX_OBJECTS];
@@ -1741,7 +1741,6 @@ constexpr int LONG_SLEEP_CYCLE = 64;
 constexpr int NAP_CYCLE = 4; // of robots that do something, but can't be seen
 constexpr float LONG_SLEEP_DISTANCE = 500.0f, NAP_DISTANCE = 150.0f;
 constexpr float MAX_SLEPT_TIME = 1.0f; // robots would do odd things if too much time passed at once
-constexpr uint32_t MIN_RESIDENT_WITHOUT_SLEEP = 8000; // KB
 
 void ObjWake(const object *obj) { Sleep_frames[obj->handle & HANDLE_OBJNUM_MASK] = 0; }
 
@@ -3195,8 +3194,7 @@ void ObjDoFrameAll() {
 
 #ifdef __DREAMCAST__
   const float frame_time = Frametime;
-  const bool may_sleep =
-      VM_ResidentKB() < MIN_RESIDENT_WITHOUT_SLEEP && !(Game_mode & GM_MULTI) && Demo_flags != DF_PLAYBACK;
+  const bool may_sleep = !(Game_mode & GM_MULTI) && Demo_flags != DF_PLAYBACK;
 #endif
 
   // Process each object

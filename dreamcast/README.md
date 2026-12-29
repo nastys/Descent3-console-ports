@@ -181,7 +181,7 @@ The images start and play in Flycast, but haven't been written to a real disc ye
 
 Menus have no pointer. The D-pad or the stick chooses, A or X confirms, B goes back, and the triggers scroll a page. Left
 and right change a slider. *Options*, *Config*, *Joy/Mouse* sets the buttons: choose the box, press A, then the button. The
-`?` beside it clears it. A Dreamcast keyboard and mouse in the other ports work too, with the controls of the original.
+`?` beside it clears it. A Dreamcast keyboard and mouse in any port work too, with the controls of the original.
 
 A rumble pack in the controller shakes when the ship is hit, when it bumps into something, when something explodes
 nearby, when some weapons fire, and longest when the ship explodes. This is the force feedback of the original, which only
@@ -213,17 +213,26 @@ named after their slot and level.
 
 ### Split screen
 
-The first player uses the controller in port A and the second the one in port B, with the same controls and settings. If one
-is unplugged, only that player can't steer until it is back. (While the screen isn't split, a single controller works in any
-port.) Nothing else is needed, not even a network adapter. The game starts like one over the network, with all nine modes. *Co-op* plays the campaign
-together.
+| Ports | Player |
+|---|---|
+| A and C | 1 |
+| B and D | 2 |
+
+Both players have the same controls and settings. Each can use one port or both, and whatever is in the two works together:
+a mouse and a keyboard, a controller with either of them, or two controllers. It doesn't matter which one is in which port,
+so the second port also helps if one is broken. If a player has nothing plugged in, only they can't steer until that
+changes. (While the screen isn't split, everything is for the one player, in any port.)
+
+Nothing else is needed, not even a network adapter. The game starts like one over the network, with all nine modes. *Co-op*
+plays the campaign together.
 
 - *Split top/bottom* or *Split left/right* in the menu that Start opens says how to divide the screen. The game remembers it.
 - *Second player leaves* and *Second player joins* are there too. When hosting a game over the network, the second player can
-  also join, with that or with Start on the controller in port B, and others from elsewhere play along. A console that has joined
+  also join, with that or with Start on a controller in port B or D while the first player has one in A or C, and others from elsewhere play along. A console that has joined
   someone else's game can't split its screen.
-- Only the controller in port A opens menus. The game goes on meanwhile, for the second player too.
-- Each controller has its own VMU display and rumble pack.
+- Only the first player opens menus. The game goes on meanwhile, for the second player too. On the second player's keyboard,
+  the keys for the ship and for choosing weapons work, but not those for the map, messages and other functions.
+- The VMU displays and rumble packs in a player's controllers are for that player.
 - Everything is drawn twice, so it is slower. In the emulator a frame took 40 to 60 ms instead of 30 to 40 in mines, and
   up to 115 instead of 44 in a wide open level.
 
@@ -331,10 +340,11 @@ card: just the seek of a GD-ROM takes far longer.
 - The time for a deep view mostly depends on the number of polygons, about 1 to 1.5 thousand in the largest rooms. A wall is
   two (texture and lightmap). The haze of a room used to be a third one, and now is part of the first: see
   `DC_SetPointFog()`. As the lightmap goes on top of it, the renderer makes up for the average brightness of that.
-- With less than 8 MB for uncompressed pages, objects with nothing to do are only processed every 8th frame, or every 64th
-  if they are far from the player (`ObjSleepCycle()`). Robots which do something but are far away and can't be seen take
-  several frames' worth at once. Call `ObjWake()` for one that has to react to something. With less
-  than 5.5 MB, lightmaps which are the same as in the level's file are read from the disc again instead of being kept.
+- Except in multiplayer games and demos, objects with nothing to do are only processed every 8th frame, or every 64th if they
+  are far from the player (`ObjSleepCycle()`). Robots which do something but are far away and can't be seen take several
+  frames' worth at once. Call `ObjWake()` for one that has to react to something.
+- Whether hills hide a part of the terrain is remembered for a few frames (`HiddenByHills()` in `TerrainSearch.cpp`).
+- With less than 5.5 MB for uncompressed pages, lightmaps which are the same as in the level's file are read from the disc again instead of being kept.
 - What is needed to walk through the objects of a room is in `Object_summaries[]`, apart from the objects themselves. Use
   `ObjNext()` and `ObjBoxOverlaps()`.
 - GCC doesn't unroll loops at `-Os`, so the operators in `vecmat_external.h` have versions for three components
