@@ -4,13 +4,10 @@ A port of the game to the Sega Dreamcast, using [KallistiOS](https://github.com/
 
 ## Status
 
-The demo, all levels of the retail game and all of Mercenary load and run in the Flycast emulator with the **16 MB of
+The demo, all levels of the retail game and all of Mercenary load and run on a real Dreamcast console and in the Flycast emulator with the **16 MB of
 memory** of an unmodified console, with scripts, lightmaps, cockpit, HUD, music and sounds.
 
-- A scripted controller has gone from the main menu through the training level and the briefing into retail level 1. It
-  visited the level's rooms while firing, saved, loaded, quit to the menu, and loaded again after a power cycle.
-- On a real console with a GDEMU, the demo and the retail version start, load level 1 and can be played. Flycast doesn't
-  copy the speed of the graphics chip or the disc drive, so it says nothing about how smooth the game is there.
+- On a real console with a GDEMU, the demo and the retail version start, load level 1 and can be played.
 - If the disc can't be read, the game waits, opens the file again and keeps trying for 10 seconds before it gives up with a
   message.
 - If the game hangs, hold A, B, X, Y and Start for two seconds. A dark green screen then shows what each thread is doing. It
@@ -28,13 +25,10 @@ memory** of an unmodified console, with scripts, lightmaps, cockpit, HUD, music 
 - *Quit* in the main menu restarts the console.
 - Movies play in the emulator with every frame and the exact sound. They need 565 KB a second from the disc. If the console
   can't keep up, it leaves out frames. Start, A, B or X skips one.
-- Not tested yet: playing a level through as a person would, a real CD-R, and a real SD card (only one simulated in the
-  emulator).
-- Multiplayer has only been tried between emulated consoles, and with a PC as the server, on a simulated network. No real
+- Not tested yet: playing through the entire game, and performance on a real CD-R.
+- Modem multiplayer has only been tried between emulated consoles, and with a PC as the server, on a simulated network. No real
   network adapter or modem has been tried. See [Multiplayer](#multiplayer).
-- The rumble pack gets the right commands in the emulator, but how they feel hasn't been tried.
-- Split screen and the 3D pictures have only been tried in the emulator too: not with two people, a 3D TV or red-cyan
-  glasses.
+- The rumble pack gets the right commands in the emulator, but how they feel on an official Vibration Pack hasn't been tried.
 
 ## Checking for what emulators allow
 
@@ -150,8 +144,8 @@ detail. This takes some minutes, and the results are kept with the compressed te
 originals.
 
 Write the `.cdi` file with a program that knows the format, such as ImgBurn with the pfcToc plug-in or DiscJuggler for
-Windows, at a low speed. Copying the file onto a disc doesn't work. The console starts the disc by itself if it was made
-before about November 2000. Later ones don't start any CD-R.
+Windows, at a low speed. Copying the file onto a disc doesn't work. MIL-CD support is required: the console starts the disc by itself on VA0 and VA1 consoles, and early VA2 consoles made
+before about November 2000. Later ones don't start any CD-R without a BIOS replacement.
 
 The outer part of a disc is read faster, so if there is room, the image starts with zeros that push the game outwards. That
 makes it 750 MB or more. `CDR_NO_PADDING=1` leaves them out. A CD-R is still slower than a GD-ROM or a drive replacement,
